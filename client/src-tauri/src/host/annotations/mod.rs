@@ -15,7 +15,7 @@ use anyhow::{Context, Result, ensure};
 use tokio::sync::watch;
 use tracing::warn;
 
-use self::window::{GdiPlus, Overlay, Window};
+use self::window::{GdiPlus, Overlay, Transparency, Window};
 
 const TICK: Duration = Duration::from_millis(24);
 const MAX_OVERLAY_PIXELS: u64 = 64 * 1024 * 1024;
@@ -174,8 +174,7 @@ fn run(
         if available && graphics.is_none() {
             let gdi = GdiPlus::new().context("GdiplusStartup")?;
             // 确认进入普通桌面后再探测采集排除，避免锁屏时窗口初始化失败。
-            drop(Window::new()?);
-            graphics = Some(gdi);
+            graphics = Some((gdi, Overlay::probe_transparency()?));
         }
         availability.send_if_modified(|old| {
             if old.as_ref() == Some(&status) {
@@ -188,13 +187,14 @@ fn run(
             true
         });
         let messages = first.into_iter().chain(rx.try_iter().take(63));
-        if !available {
+        let Some((_, transparency)) = graphics.as_ref().filter(|_| available) else {
             layers.clear();
             messages.for_each(drop);
             continue;
-        }
+        };
         for message in messages {
-            apply(&mut layers, message).context("preparing the annotation overlay")?;
+            apply(&mut layers, message, *transparency)
+                .context("preparing the annotation overlay")?;
         }
         layers.retain(|layer| !layer.marks.0.is_empty());
         for layer in layers.iter_mut().filter(|l| l.dirty) {
@@ -215,7 +215,7 @@ fn pixels(display: &DisplayInfo) -> u64 {
     u64::from(display.width) * u64::from(display.height)
 }
 
-fn apply(layers: &mut Vec<Layer>, message: Message) -> Result<()> {
+fn apply(layers: &mut Vec<Layer>, message: Message, transparency: Transparency) -> Result<()> {
     match message {
         Message::Displays(displays) => layers.retain(|layer| {
             displays
@@ -235,7 +235,7 @@ fn apply(layers: &mut Vec<Layer>, message: Message) -> Result<()> {
                     (1..=MAX_OVERLAY_PIXELS - existing).contains(&pixels(&display)),
                     "annotation overlay exceeds pixel budget"
                 );
-                let overlay = Overlay::new(&display)?;
+                let overlay = Overlay::new(&display, transparency)?;
                 layers.push(Layer {
                     display,
                     marks: Marks::default(),
