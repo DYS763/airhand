@@ -153,6 +153,8 @@ pub enum Request {
     Mic(bool),
     /// 打开 / 关闭防窥模式（见 `airhand_proto::session` 的"防窥模式"）。不支持的平台什么也不做
     Privacy(bool),
+    /// Windows 被控端切换当前会话的仅观看模式。
+    ViewOnly(bool),
 }
 
 /// 控制端要看的显示器（[`Request::View`]）落到这台被控端上（`displays` 个显示器，最多同时发 `max` 路）：
@@ -184,6 +186,7 @@ pub struct Start {
     pub view: Vec<StreamView>,
     /// 一开始就要防窥模式（重连时控制端带上的，见 `airhand_proto::session` 的"防窥模式"）
     pub privacy: bool,
+    pub view_only: bool,
 }
 
 /// 交给平台的发送端（[`serve`] 的 `platform` 拿到它们）
@@ -329,6 +332,7 @@ async fn drive<P: Platform>(
             audio: admitted.audio,
             view: admitted.view.clone(),
             privacy: admitted.privacy,
+            view_only: admitted.view_only,
         })
         .await?;
     info!(session_id, "session started");
@@ -491,6 +495,7 @@ mod tests {
             audio: true,
             view: Vec::new(),
             privacy: false,
+            view_only: false,
         }
     }
 
@@ -664,6 +669,7 @@ mod tests {
                     audio: true,
                     view: Vec::new(),
                     privacy: false,
+                    view_only: false,
                 }),
                 Call::Request(Request::Input(click())),
                 Call::Request(Request::Settings(fast().sanitized())),

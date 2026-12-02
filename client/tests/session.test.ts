@@ -51,12 +51,13 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any) => Prom
   const calls: any[] = [];
   const timers: (() => void)[] = [];
   const storeState: any = { enhance: "off", decoders: ["h264"] };
-  const sandbox: any = { console, performance, clearTimeout, setTimeout, queueMicrotask, ConnectionAttempt,
+  const sandbox: any = { console, performance, clearTimeout, setTimeout, queueMicrotask, ConnectionAttempt, OS: "win",
     fitSize, stricter, viewMaxShort, renderPlan, media, hitTest, layoutTiles, placeDisplays, RemoteInput, devicePixelRatio: 1,
     codecUsable: () => true, bestCodec: () => "h264",
     store: { get: () => storeState },
     toProblem: (e: any) => e,
     api: {
+      kind: "desktop",
       connect: (c: any, o: any, _view: any, onEvent: any) => {
         sink = onEvent;
         return connect ? connect(c, o.resume, o) : new Promise(res => { resolve = res; });
@@ -66,6 +67,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any) => Prom
           c.cmd === "settings" ? [c.cmd, c.sid, c.settings]
           : c.cmd === "mic" ? [c.cmd, c.sid, c.enabled]
           : c.cmd === "privacy" ? [c.cmd, c.sid, c.on]
+          : c.cmd === "viewOnly" ? [c.cmd, c.sid, c.enabled]
           : c.cmd === "view" ? [c.cmd, c.sid, plain(c.streams)]
           : [c.cmd, c.sid],
         );
@@ -104,6 +106,23 @@ test("文字分块保留 emoji 的代理对，每块都能独立编码成 UTF-8"
     assert.ok(Array.from(piece).length <= 512);
     assert.equal(Buffer.from(piece, "utf8").toString("utf8"), piece);
   }
+});
+
+test("仅观看立即禁用远程操作，恢复控制要等被控端确认", () => {
+  const { session, calls } = sessionHarness();
+  Object.assign(session, { sid: 7, state: "live", hostPlatform: "windows", input: { releaseAll() {} } });
+  session.onEvent({ type: "viewOnly", enabled: false });
+  assert.equal(session.viewOnlySupported, true);
+  session.setViewOnly(true);
+  assert.equal(session.viewOnly, true);
+  assert.deepEqual(calls.at(-1), ["viewOnly", 7, true]);
+  session.onEvent({ type: "viewOnly", enabled: true });
+  session.setViewOnly(false);
+  assert.deepEqual(calls.at(-1), ["viewOnly", 7, false]);
+  assert.equal(session.viewOnly, true);
+  session.onEvent({ type: "viewOnly", enabled: false });
+  assert.equal(session.viewOnly, false);
+  assert.deepEqual(calls.at(-1), ["clipboardSync", 7]);
 });
 
 test("Closed before connect reply cannot resurrect SID, erase reason or remember a device", async () => {

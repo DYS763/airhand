@@ -204,6 +204,10 @@ impl Sender {
         Ok(())
     }
 
+    pub(super) fn discard_input(&self) {
+        self.0.mail.lock().retain(|i| !i.meta.kind.is_input());
+    }
+
     /// 队列失败了（排满了不能丢的命令）
     pub fn failed(&self) -> bool {
         self.0.failed.load(Ordering::Relaxed)

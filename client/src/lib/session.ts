@@ -57,6 +57,7 @@ import { fitSize, viewMaxShort } from "./fit";
 import { renderPlan, type Area, type EnhanceLevel } from "./enhance";
 import { hitTest, layoutTiles, placeDisplays, type Rect } from "./screens";
 import { Popout } from "./popout";
+import { OS } from "./platform";
 import { ViewScroll } from "./scroll-style";
 
 /** waiting = 对方掉线了，等它重新上线（服务器会通知，见 hostOnline） */
@@ -155,6 +156,14 @@ export class RemoteSession {
   zoom = 1;
   /** 双向同步剪贴板文本 */
   clipboardSync = true;
+  viewOnlySupported = false;
+  viewOnlyPending = false;
+  private viewOnlyActive = false;
+  private viewOnlyWanted = false;
+
+  get viewOnly(): boolean {
+    return this.viewOnlyWanted || this.viewOnlyActive || this.viewOnlyPending;
+  }
   /** 播放远程声音（用户开关；实际只在当前查看的会话上播放） */
   audioEnabled = true;
   /** 音画同步开关（用户设置；实际只在播放声音时生效） */
@@ -346,7 +355,7 @@ export class RemoteSession {
       screen,
       () => this.sid !== null && !this.disposed,
       (events) => {
-        if (this.sid !== null) this.command({ cmd: "input", sid: this.sid, events });
+        if (this.sid !== null && !this.viewOnly) this.command({ cmd: "input", sid: this.sid, events });
       },
       locate,
     );
@@ -388,7 +397,9 @@ export class RemoteSession {
 
   private emit() {
     // 弹出窗口里的画面：连着的时候就能操作（主窗口的由 CanvasHost 管，见 setInteractive）
-    const live = this.state === "live" && !this.disposed;
+    const live = this.state === "live" && !this.disposed && !this.viewOnly;
+    const interactive = this.interactive && live;
+    if (this.input.interactive !== interactive) this.input.interactive = interactive;
     for (const d of this.popouts.values()) if (d.input.interactive !== live) d.input.interactive = live;
     this.version++;
     for (const l of this.listeners) l();
@@ -404,6 +415,9 @@ export class RemoteSession {
       if (this.attempt.accepts(gen)) this.onEvent(ev);
     };
     this.hostPlatform = null;
+    this.viewOnlySupported = false;
+    this.viewOnlyPending = false;
+    this.viewOnlyActive = false;
     // 光标的槽位是被控端为一个会话分配的：新的会话从头开始
     this.cursorSlots.clear();
     // 在连接之前清掉旧提示：被控端紧跟在 Hello 后面发的提示可能比 connect 的返回值先到
@@ -421,7 +435,7 @@ export class RemoteSession {
     // 开始时的画质、要不要声音、看哪几个显示器在端到端握手里就告诉对方：它一开始就按这个建编码器，
     // 不用先建一个默认的再重建（重连时知道对方有哪些显示器；第一次连时不知道，对方先看主显示器）
     const sent = this.effectiveSettings();
-    const audio = this.audioEnabled && this.foreground;
+    const audio = this.audioEnabled && this.foreground && !this.viewOnly;
     const view = this.wantedView();
     this.placeCanvases(view.map((v) => v.display));
     this.sentView = null;
@@ -435,11 +449,12 @@ export class RemoteSession {
           settings: sent,
           audio,
           view,
-          privacy: this.privacyWanted,
+          privacy: this.privacyWanted && !this.viewOnly,
+          ...(this.viewOnlyWanted ? { viewOnly: true } : {}),
         },
         this.view,
         onEvent,
-        this.clipboardSync,
+        this.clipboardSync && !this.viewOnly,
       );
     } catch (e) {
       // A Closed event already decided whether to retry. An old failure must
@@ -671,6 +686,20 @@ export class RemoteSession {
         this.micDetail = ev.detail;
         this.syncMic();
         break;
+      case "viewOnly": {
+        const wasWatching = this.viewOnly;
+        this.viewOnlySupported = api.kind === "desktop" && OS === "win" && this.hostPlatform === "windows";
+        this.viewOnlyActive = ev.enabled;
+        this.viewOnlyPending = false;
+        this.viewOnlyWanted = ev.enabled;
+        if (wasWatching && !ev.enabled && this.sid !== null) {
+          this.command({ cmd: "clipboardSync", sid: this.sid, enabled: this.clipboardSync });
+        }
+        this.syncAudio();
+        this.syncMic();
+        this.applyCursor();
+        break;
+      }
       case "privacy":
         this.privacyState = ev.state;
         this.privacyDetail = ev.detail;
@@ -678,7 +707,7 @@ export class RemoteSession {
         this.privacyWanted = ev.state === "on" || ev.state === "starting";
         break;
       case "clipboardFiles":
-        this.remoteFiles = { clip: ev.clip, items: ev.items };
+        if (!this.viewOnly) this.remoteFiles = { clip: ev.clip, items: ev.items };
         break;
       case "fileError":
         this.notice = { kind: "fileError", name: ev.name, error: ev.error };
@@ -815,6 +844,7 @@ export class RemoteSession {
 
   /** 一个画面上的本机指针：`input` 是这个画面上的鼠标，`scaleOf` 量出对方的一个物理像素在这里是几个 CSS 像素 */
   private cursorFor(input: RemoteInput, scaleOf: () => number): string {
+    if (this.viewOnly) return "default";
     // 游戏模式：光标在画面里（对方画的），本机指针锁定着不显示；没锁定时显示一个普通的指针，好去点画面、点工具栏
     if (input.mode === "game") return input.relative ? "none" : "default";
     // 发相对移动时本机指针的位置没有意义，不显示；用户按 Esc 解除了锁定、桌面模式下对方隐藏了光标，就显示一个普通的指针
@@ -1248,6 +1278,7 @@ export class RemoteSession {
    * 还没连上时只记下来，连上时在连接选项里告诉对方
    */
   setPrivacy(on: boolean) {
+    if (this.viewOnly) return;
     this.privacyWanted = on;
     if (this.sid !== null && this.privacyState !== null) {
       this.command({ cmd: "privacy", sid: this.sid, on });
@@ -1268,7 +1299,7 @@ export class RemoteSession {
    */
   private syncMic() {
     const want =
-      this.micEnabled && this.foreground && this.sid !== null && !this.disposed
+      this.micEnabled && this.foreground && this.sid !== null && !this.disposed && !this.viewOnly
       && this.micState !== null && this.micState !== "unsupported";
     if (want !== this.micOn && this.sid !== null) this.command({ cmd: "mic", sid: this.sid, enabled: want });
     this.micOn = want;
@@ -1314,7 +1345,7 @@ export class RemoteSession {
   }
 
   private syncAudio() {
-    const want = this.audioEnabled && this.foreground && this.sid !== null && !this.disposed;
+    const want = this.audioEnabled && this.foreground && this.sid !== null && !this.disposed && !this.viewOnly;
     if (want === this.audioOn) return;
     this.audioOn = want;
     if (want) this.audio.enable();
@@ -1336,9 +1367,32 @@ export class RemoteSession {
 
   setInteractive(v: boolean) {
     this.interactive = v;
-    this.input.interactive = v;
+    this.input.interactive = v && !this.viewOnly;
     if (!v) this.releaseAll();
     this.layout();
+  }
+
+  setViewOnly(enabled: boolean) {
+    const sid = this.sid;
+    if (sid === null || this.state !== "live" || !this.viewOnlySupported
+      || this.viewOnlyPending || this.viewOnly === enabled) return;
+    this.viewOnlyWanted = enabled;
+    this.viewOnlyPending = true;
+    if (enabled) {
+      for (const input of this.inputs) input.releaseAll();
+      this.remoteFiles = null;
+      this.micEnabled = false;
+      this.syncMic();
+      this.syncAudio();
+    }
+    this.applyCursor();
+    this.emit();
+    void api.command({ cmd: "viewOnly", sid, enabled }).catch(() => {
+      if (this.sid !== sid) return;
+      this.command({ cmd: "disconnect", sid });
+      this.sid = null;
+      this.reconnect();
+    });
   }
 
   updateSettings(s: QualitySettings) {
@@ -1531,7 +1585,7 @@ export class RemoteSession {
    * 返回公告了没有
    */
   offerFiles(files: LocalFiles): boolean {
-    if (this.sid === null || !this.clipboardSync) return false;
+    if (this.sid === null || !this.clipboardSync || this.viewOnly) return false;
     api.offerFiles(this.sid, files).catch((e) => {
       // 对方的版本旧，不支持剪贴板里的文件
       this.notice = { kind: "filesUnsupported" };
@@ -1544,7 +1598,7 @@ export class RemoteSession {
   /** 把对方复制的文件（remoteFiles）取下来 */
   async downloadRemoteFiles() {
     const offer = this.remoteFiles;
-    if (!offer || this.sid === null || this.download) return;
+    if (!offer || this.sid === null || this.download || this.viewOnly) return;
     this.download = { done: 0, total: 0 };
     this.emit();
     let last = 0;

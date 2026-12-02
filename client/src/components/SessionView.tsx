@@ -395,6 +395,21 @@ export function SessionView({ s }: { s: RemoteSession }) {
             {menu === "quality" && <QualityPanel s={s} onClose={closeMenu} />}
           </div>
 
+          {(s.viewOnlySupported || s.viewOnly) && (
+            <button
+              className={`tb-btn ${s.viewOnly ? "on" : ""}`}
+              aria-pressed={s.viewOnly}
+              disabled={s.viewOnlyPending || !live}
+              title={t(s.viewOnly ? "session.resumeControl" : "session.viewOnly")}
+              onClick={() => {
+                setMenu(null);
+                s.setViewOnly(!s.viewOnly);
+              }}
+            >
+              {t(s.viewOnlyPending ? "session.switchingViewOnly" : "session.viewOnly")}
+            </button>
+          )}
+          {!s.viewOnly && <>
           <div className="menu-anchor">
             <button className={`tb-btn icon ${menu === "keys" ? "on" : ""}`} title={t("session.shortcuts")} onClick={() => toggleMenu("keys")}>
               <IconKeyboard size={17} />
@@ -620,6 +635,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
               {menu === "mouse" && <MouseMenu s={s} onClose={closeMenu} />}
             </div>
           )}
+          </>}
           <div className="menu-anchor">
             <button
               className={`tb-btn icon ${menu === "scale" || s.scaleMode === "native" ? "on" : ""}`}

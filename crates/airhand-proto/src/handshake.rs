@@ -226,6 +226,9 @@ pub struct ControllerIntro {
     /// 重连时带上，被控端就不会在重连的间隙里把本机屏幕露出来。false 时不写进线上的数组
     #[cbor(n(6), skip_if = "crate::session::is_false")]
     pub privacy: bool,
+    /// 重连时在第一帧输入之前应用仅观看模式。
+    #[cbor(n(7), skip_if = "crate::session::is_false")]
+    pub view_only: bool,
 }
 
 /// 被控端的决定（加密，见 [`HandshakeReply::verdict`]）。

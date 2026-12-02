@@ -229,6 +229,12 @@ pub enum HostMsg {
         #[n(1)]
         detail: Option<String>,
     },
+    /// Windows 被控端在 Hello 后公布支持，模式改变后再次确认。
+    #[n(15)]
+    ViewOnly {
+        #[n(0)]
+        enabled: bool,
+    },
 }
 
 open_enum! {
@@ -304,7 +310,8 @@ impl HostMsg {
             | HostMsg::Bye(_)
             | HostMsg::Direct(_)
             | HostMsg::Mic { .. }
-            | HostMsg::Privacy { .. } => SessionLane::Control,
+            | HostMsg::Privacy { .. }
+            | HostMsg::ViewOnly { .. } => SessionLane::Control,
         }
     }
 }
@@ -679,6 +686,12 @@ pub enum ControllerMsg {
         #[n(0)]
         on: bool,
     },
+    /// 切换当前会话的仅观看模式。
+    #[n(14)]
+    ViewOnly {
+        #[n(0)]
+        enabled: bool,
+    },
 }
 
 impl ControllerMsg {
@@ -695,7 +708,8 @@ impl ControllerMsg {
             | Self::Audio { .. }
             | Self::Direct(_)
             | Self::Mic { .. }
-            | Self::Privacy { .. } => SessionLane::Control,
+            | Self::Privacy { .. }
+            | Self::ViewOnly { .. } => SessionLane::Control,
         }
     }
 }

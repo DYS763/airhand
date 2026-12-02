@@ -278,6 +278,7 @@ export interface ConnectOptions {
   view?: StreamView[];
   /** 开始时要不要防窥模式：重连时带上现在的开关，对方的屏幕不会在重连的间隙里露出来；不带是不要 */
   privacy?: boolean;
+  viewOnly?: boolean;
 }
 
 /**
@@ -336,6 +337,7 @@ export type SystemAction =
   | "volumeDown";
 
 export type SessionEvent =
+  | { type: "viewOnly"; enabled: boolean }
   | {
       type: "hello";
       hostname: string;
@@ -421,6 +423,7 @@ export type Command =
   | { cmd: "mic"; sid: number; enabled: boolean }
   /** 打开 / 关闭被控端的防窥模式（对方的显示器黑屏、键盘鼠标不起作用） */
   | { cmd: "privacy"; sid: number; on: boolean }
+  | { cmd: "viewOnly"; sid: number; enabled: boolean }
   /** 把这里复制的文本发给被控端（网页版：浏览器自己读剪贴板） */
   | { cmd: "clipboard"; sid: number; text: string }
   /** 打开 / 关闭剪贴板同步 */

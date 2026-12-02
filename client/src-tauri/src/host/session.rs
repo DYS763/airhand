@@ -218,6 +218,7 @@ struct Desktop {
     pipelines: Vec<Option<Pipeline>>,
     /// 注入输入的线程：注入可能很慢（X11 上输入文字），会话的任务不等它
     injector: InjectorThread,
+    view_only: bool,
     sound: Option<AudioSubscription>,
     clip: ClipSync,
     clip_tick: Interval,
@@ -321,6 +322,7 @@ impl Desktop {
             cursor: Arc::default(),
             pipelines: (0..MAX_STREAMS).map(|_| None).collect(),
             injector: InjectorThread::new(),
+            view_only: false,
             sound: None,
             clip: ClipSync::new(),
             clip_tick: ticker(clipboard::POLL),
@@ -529,21 +531,26 @@ impl Platform for Desktop {
         // 不熄屏。屏幕已经熄了的话叫醒它（不然没有新画面）。Windows 要防窥的不叫：本机的显示器马上要撤下来；
         // macOS 的防窥采集的还是本机的显示器（调黑了，见 virtual_display），睡着的采集不了，照样叫
         self._awake = Some(power::keep_awake());
-        self.privacy_at_start = start.privacy;
-        let dark = start.privacy && cfg!(windows);
+        self.view_only = cfg!(windows) && start.view_only;
+        if let Some(files) = &self.files {
+            files.set_paused(self.view_only);
+        }
+        self.privacy_at_start = start.privacy && !self.view_only;
+        let dark = self.privacy_at_start && cfg!(windows);
         if !dark {
             power::wake_display();
         }
-        let (mut displays, codecs, env_notice, encoder_notice) = tokio::task::spawn_blocking(|| {
-            (
-                capture::displays(),
-                super::encoder::available_codecs(),
-                capture::environment_notice(),
-                super::encoder::environment_notice(),
-            )
-        })
-        .await
-        .unwrap_or_default();
+        let (mut displays, codecs, env_notice, encoder_notice) =
+            tokio::task::spawn_blocking(|| {
+                (
+                    capture::displays(),
+                    super::encoder::available_codecs(),
+                    capture::environment_notice(),
+                    super::encoder::environment_notice(),
+                )
+            })
+            .await
+            .unwrap_or_default();
         if displays.is_empty() && self.screens.can_fill_in() {
             // 本机的显示器关了电源（或者没接）：虚拟显示器马上补上，等它出来再开始，不先告诉控制端"没有显示器"
             info!(
@@ -583,6 +590,11 @@ impl Platform for Desktop {
             // 每个显示器一路：采集、编码各是各的（硬件编码器同时开不了那么多时自己退回软件编码）
             streams: MAX_STREAMS,
         }))?;
+        if cfg!(windows) {
+            self.out.send(&HostMsg::ViewOnly {
+                enabled: self.view_only,
+            })?;
+        }
         if self.displays.is_empty() {
             self.out.send(&notice(Notice::NoDisplays))?;
         }
@@ -601,7 +613,7 @@ impl Platform for Desktop {
         // 开始时的画质和看哪几个显示器在握手里：编码器一开始就按它建，不用先建一个默认的、等设置到了再重建
         self.settings = start.settings;
         self.apply_view(view).await;
-        if start.audio {
+        if start.audio && !self.view_only {
             self.subscribe_audio()?;
         }
         let status = mic::probe(self.session_id).await;
@@ -616,7 +628,9 @@ impl Platform for Desktop {
         if let Some((gate, ip, admitted)) = self.identity.take() {
             gate.admitted(self.session_id, ip, &admitted);
         }
-        self.presence.confirmed(self.session_id);
+        if !self.view_only {
+            self.presence.confirmed(self.session_id);
+        }
         if self.privacy_at_start {
             self.screens.set_privacy(true);
         }
@@ -627,7 +641,43 @@ impl Platform for Desktop {
     }
 
     async fn request(&mut self, req: Request) -> Result<()> {
+        if self.view_only
+            && matches!(
+                &req,
+                Request::Input(_)
+                    | Request::Clipboard(_)
+                    | Request::ClipboardFiles(_)
+                    | Request::Privacy(_)
+                    | Request::Mic(true)
+                    | Request::Audio(true)
+            )
+        {
+            return Ok(());
+        }
         match req {
+            Request::ViewOnly(enabled) => {
+                if cfg!(windows) {
+                    if self.view_only != enabled {
+                        self.view_only = enabled;
+                        if let Some(files) = &self.files {
+                            files.set_paused(enabled);
+                        }
+                        if enabled {
+                            if self.privacy_at_start {
+                                self.screens.set_privacy(false);
+                                self.privacy_at_start = false;
+                            }
+                            self.sound = None;
+                            self.mic.wanted = false;
+                            self.mic.lease = None;
+                            self.injector.suspend().await;
+                        } else {
+                            self.presence.confirmed(self.session_id);
+                        }
+                    }
+                    self.out.send(&HostMsg::ViewOnly { enabled })?;
+                }
+            }
             // 晚到太久的输入已经换成了"释放所有按键"。交给注入线程就返回：在这里等它注入完的话，
             // 这期间 Pong、画面的确认、本机用户的断开都处理不了（见 input::thread）
             Request::Input(events) => {
@@ -673,6 +723,7 @@ impl Platform for Desktop {
                 // 请求都在控制端的确认之后，只是可能比 `confirmed` 先处理：打开防窥的会话一定要算数，
                 // 它结束了才会退出防窥（见 ending）
                 self.presence.confirmed(self.session_id);
+                self.privacy_at_start = on;
                 self.screens.set_privacy(on);
             }
             Request::Mic(enabled) => {
@@ -692,7 +743,7 @@ impl Platform for Desktop {
 
     async fn next_event(&mut self) -> Tick {
         tokio::select! {
-            _ = self.clip_tick.tick() => Tick::Clipboard,
+            _ = self.clip_tick.tick(), if !self.view_only => Tick::Clipboard,
             // 声音采集打不开 / 恢复了（只在控制端开着声音时）
             failure = audio_failure(&mut self.sound) => Tick::Audio(failure),
             _ = self.permission_tick.tick() => Tick::Permissions,

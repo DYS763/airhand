@@ -52,8 +52,10 @@ enum Job {
         displays: Vec<DisplayInfo>,
         /// 这一批的 [`cost`]
         cost: usize,
+        generation: usize,
     },
     ReleaseAll,
+    Suspend(tokio::sync::oneshot::Sender<()>),
 }
 
 /// 会话和注入线程都看得到的
@@ -62,6 +64,7 @@ struct Shared {
     queued: AtomicUsize,
     /// 会话结束了：排着的不再注入
     closed: AtomicBool,
+    generation: AtomicUsize,
 }
 
 /// 一个会话的注入线程（见模块说明）。丢掉时松开所有按键
@@ -84,6 +87,7 @@ impl InjectorThread {
         let shared = Arc::new(Shared {
             queued: AtomicUsize::new(0),
             closed: AtomicBool::new(false),
+            generation: AtomicUsize::new(0),
         });
         let sh = shared.clone();
         let spawned = std::thread::Builder::new()
@@ -127,12 +131,21 @@ impl InjectorThread {
             events,
             displays: displays.to_vec(),
             cost,
+            generation: self.shared.generation.load(Ordering::Acquire),
         });
     }
 
     /// 排在前面的输入都注入完之后，松开所有按着的键
     pub fn release_all(&mut self) {
         self.send(Job::ReleaseAll);
+    }
+
+    /// 作废排队的输入，等注入线程释放已经按下的键。
+    pub async fn suspend(&mut self) {
+        self.shared.generation.fetch_add(1, Ordering::AcqRel);
+        let (done, released) = tokio::sync::oneshot::channel();
+        self.send(Job::Suspend(done));
+        let _ = released.await;
     }
 
     /// 马上取消尚未注入的事件，并唤醒空闲线程。停止编码器之前就应调用。
@@ -184,11 +197,16 @@ fn run<I: Inject>(mut injector: I, jobs: mpsc::Receiver<Job>, shared: &Shared) {
                 events,
                 displays,
                 cost,
+                generation,
             } => {
-                inject(&mut injector, &events, &displays, shared);
+                inject(&mut injector, &events, &displays, shared, generation);
                 shared.queued.fetch_sub(cost, Ordering::AcqRel);
             }
             Job::ReleaseAll => injector.release_all(),
+            Job::Suspend(done) => {
+                injector.release_all();
+                let _ = done.send(());
+            }
         }
     }
     injector.release_all();
@@ -210,9 +228,14 @@ fn inject<I: Inject>(
     events: &[InputEvent],
     displays: &[DisplayInfo],
     shared: &Shared,
+    generation: usize,
 ) {
+    let cancelled = || {
+        shared.closed.load(Ordering::Acquire)
+            || shared.generation.load(Ordering::Acquire) != generation
+    };
     for event in events {
-        if shared.closed.load(Ordering::Acquire) {
+        if cancelled() {
             return;
         }
         let display = display_for(event, displays);
@@ -222,7 +245,7 @@ fn inject<I: Inject>(
         };
         let mut rest = text.as_str();
         while !rest.is_empty() {
-            if shared.closed.load(Ordering::Acquire) {
+            if cancelled() {
                 return;
             }
             let end = rest

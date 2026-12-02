@@ -964,6 +964,7 @@ pub fn controller_intro(
         audio,
         view,
         privacy,
+        view_only: false,
     }
 }
 

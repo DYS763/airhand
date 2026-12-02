@@ -155,13 +155,19 @@ pub(super) fn failed(inner: &Inner, fetch: u32, error: FileError) {
     }
 }
 
-pub(super) fn close(inner: &Inner) {
+pub(super) fn clear_transfers(inner: &Inner) {
     let mut r = inner.remote.lock().unwrap();
+    r.offers.clear();
+    r.cleared = true;
     r.lists.clear();
     for (_, s) in r.slots.drain() {
         let _ = s.tx.try_send(Delivery::Error(FileError::Closed));
     }
-    r.permits.close();
+}
+
+pub(super) fn close(inner: &Inner) {
+    clear_transfers(inner);
+    inner.remote.lock().unwrap().permits.close();
 }
 
 impl RemoteOffer {
