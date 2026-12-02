@@ -3,8 +3,9 @@ import { closeTab, fmtCode, toggleFullscreen } from "../lib/actions";
 import { AnnotationTools } from "./AnnotationTools";
 import { api, MOUSE_MODES, type MouseMode, type Platform } from "../lib/api";
 import { type MsgKey, t, useT } from "../lib/i18n";
-import { LocalFiles } from "../lib/files";
+import { LocalFiles, saveBlob } from "../lib/files";
 import { errorText, noticeText, problemText, sessionStateText } from "../lib/messages";
+import { OS } from "../lib/platform";
 import { CODEC_LABEL } from "../lib/presets";
 import { SCROLL_STYLES } from "../lib/scroll-style";
 import { SCALE_MODES, ZOOM_LEVELS, type RemoteSession } from "../lib/session";
@@ -16,6 +17,7 @@ import {
   IconExpand,
   IconFit,
   IconGamepad,
+  IconInfo,
   IconKeyboard,
   IconMic,
   IconMicOff,
@@ -657,6 +659,20 @@ export function SessionView({ s }: { s: RemoteSession }) {
           >
             {immersive ? <IconShrink size={17} /> : <IconExpand size={17} />}
           </button>
+          {api.kind === "desktop" && OS === "win" && (
+            <button
+              type="button"
+              className="tb-btn icon"
+              title={t("session.exportDiagnostics")}
+              aria-label={t("session.exportDiagnostics")}
+              onClick={() => {
+                const time = new Date().toISOString().replace(/[:.]/g, "-");
+                saveBlob(new Blob([s.diagnosticLog()], { type: "text/plain;charset=utf-8" }), `Airhand-session-${time}.log`);
+              }}
+            >
+              <IconInfo size={17} />
+            </button>
+          )}
           <span className="tb-sep" />
           <button className="tb-btn icon danger" title={t("session.disconnect")} onClick={() => closeTab(s.id)}>
             <IconPower size={17} />

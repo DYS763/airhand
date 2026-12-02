@@ -271,6 +271,7 @@ export default {
   "session.fullscreen": "全屏",
   "session.exitFullscreen": "退出全屏",
   "session.disconnect": "断开连接",
+  "session.exportDiagnostics": "导出诊断日志",
   "session.reconnectFailed": "无法重新连接",
   "session.lost": "连接已断开",
   "session.ended": "会话已结束",

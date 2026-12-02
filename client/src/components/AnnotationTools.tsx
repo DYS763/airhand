@@ -5,7 +5,11 @@ export function AnnotationTools({ session }: { session: RemoteSession }) {
   if (!session.canAnnotate) {
     if (!session.viewOnlySupported || !session.viewOnly || session.viewOnlyPending
       || session.state !== "live" || session.annotationAvailable !== false) return null;
-    return <span className="tb-btn" role="status">{t("session.annotationUnavailable")}</span>;
+    return (
+      <span className="tb-btn" role="status" title={session.annotationDetail ?? undefined}>
+        {t("session.annotationUnavailable")}
+      </span>
+    );
   }
   return (
     <div className="annotation-tools" role="group" aria-label={t("session.annotations")}>

@@ -90,7 +90,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any) => Prom
     view: { setSync() {}, setAudio() {}, setLayout() {}, dispose() {}, addCanvas() {} }, frames: [{ w: 16, h: 9 }],
     input: { reset() {} },
     annotations: { reset() {}, reconcile() {}, layout() {}, remove() {} },
-    cursorSlots: new Map(), resume: null, hostKey: null, safety: null, pairing: null,
+    cursorSlots: new Map(), resume: null, hostKey: null, safety: null, pairing: null, diagnosticEvents: [],
     onlineAt: -1, attemptAt: 0, retries: 0, dismissedTips: new Set(),
     emit() {}, syncAudio() {}, syncMic() {}, applySyncState() {}, onConnected() { calls.push("connected"); },
   });
@@ -190,6 +190,29 @@ test("批注仅在被控端确认仅观看且批注可用时发送，并携带�
   session.onEvent({ type: "viewOnly", enabled: true });
   assert.equal(session.annotationAvailable, null);
   assert.equal(session.canAnnotate, false);
+});
+
+test("诊断日志保留被控端批注失败与恢复的记录，排除会话凭据和内容", () => {
+  const { session } = sessionHarness();
+  Object.assign(session, {
+    sid: 7, state: "live", hostPlatform: "windows", hostVersion: "0.4.2-rc.6",
+    input: { releaseAll() {} }, code: "secret-code", pairing: "secret-pairing",
+    hostName: "secret-host", hostKey: "secret-key",
+  });
+  session.onEvent({ type: "viewOnly", enabled: true });
+  session.onEvent({ type: "annotationReady", available: false, detail: "OpenInputDesktop failed" });
+  assert.equal(session.annotationDetail, "OpenInputDesktop failed");
+  session.onEvent({ type: "annotationReady", available: true });
+  session.sendAnnotation({ type: "text", display: "left", id: 1, at: [0, 0], text: "secret-text" });
+  const log = session.diagnosticLog();
+  assert.doesNotMatch(log, /secret-/);
+  const entries = log.trim().split("\n").map((line: string) => JSON.parse(line));
+  assert.deepEqual(entries.filter(e => e.event === "annotationReady").map(e => [e.available, e.detail]), [
+    [false, "OpenInputDesktop failed"],
+    [true, null],
+  ]);
+  assert.equal(entries.at(-1).hostVersion, "0.4.2-rc.6");
+  assert.equal(entries.at(-1).annotationDetail, null);
 });
 
 test("Closed before connect reply cannot resurrect SID, erase reason or remember a device", async () => {

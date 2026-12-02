@@ -96,6 +96,7 @@ const MADE_CURSORS = 4;
 /** 显示区域的大小停下来这么久才按新大小请求分辨率（拖动窗口边框时不要每一下都让对方重建编码器） */
 const VIEW_LIMIT_DELAY_MS = 400;
 const MAX_RETRIES = 30;
+const MAX_DIAGNOSTIC_EVENTS = 200;
 /** 等对方上线时，保险起见每隔这么久也试一次（正常情况下服务器会在对方上线时马上通知） */
 const WAIT_CHECK_MS = 60_000;
 /** 没连上服务器（网页版还有控制端服务）时多久试一次；连上时马上会试（serverConnected） */
@@ -163,7 +164,31 @@ export class RemoteSession {
   private viewOnlyWanted = false;
   /** null 表示还在等被控端上报批注可用性。 */
   annotationAvailable: boolean | null = null;
+  annotationDetail: string | null = null;
+  private readonly diagnosticEvents: string[] = [];
   private readonly annotations = new SessionAnnotations((op) => this.sendAnnotation(op));
+
+  private recordDiagnostic(event: string, fields: Record<string, string | number | boolean | null>) {
+    if (api.kind !== "desktop" || OS !== "win") return;
+    if (this.diagnosticEvents.length === MAX_DIAGNOSTIC_EVENTS) this.diagnosticEvents.shift();
+    this.diagnosticEvents.push(JSON.stringify({ time: new Date().toISOString(), event, ...fields }));
+  }
+
+  diagnosticLog(): string {
+    const summary = JSON.stringify({
+      time: new Date().toISOString(),
+      event: "export",
+      controllerVersion: store.get().app?.version ?? null,
+      hostVersion: this.hostVersion ?? null,
+      hostOs: this.hostOs || null,
+      state: this.state,
+      viewOnly: this.viewOnly,
+      viewOnlyPending: this.viewOnlyPending,
+      annotationAvailable: this.annotationAvailable,
+      annotationDetail: this.annotationDetail,
+    });
+    return [...this.diagnosticEvents, summary].join("\n") + "\n";
+  }
 
   get canAnnotate() {
     return this.viewOnlySupported && this.viewOnlyActive && !this.viewOnlyPending &&
@@ -178,9 +203,10 @@ export class RemoteSession {
     if ("display" in op && !display) return;
     const bounds: [number, number, number, number] | null =
       display ? [display.x, display.y, display.width, display.height] : null;
-    void api.command({ cmd: "annotation", sid, op, bounds }).catch(() => {
+    void api.command({ cmd: "annotation", sid, op, bounds }).catch((err: unknown) => {
       if (this.sid !== sid || !this.canAnnotate) return;
       // 清掉被控端可能只收到一部分的批注，同时保留仅观看。
+      this.recordDiagnostic("annotationCommandFailed", { reason: toProblem(err).kind });
       this.annotationAvailable = false;
       this.annotations.reset();
       this.emit();
@@ -450,6 +476,7 @@ export class RemoteSession {
 
   /** 建立连接。首次连接失败会抛出错误。 */
   async start(): Promise<void> {
+    this.recordDiagnostic("connecting", { viewOnlyRequested: !!this.viewOnlyWanted });
     this.annotations.reset();
     const gen = this.attempt.begin();
     // 重连后旧连接的事件可能还会到达，按 gen 丢掉（画面、声音由 Worker 按连接分开：新的连接从头开始）
@@ -461,6 +488,7 @@ export class RemoteSession {
     this.viewOnlyPending = false;
     this.viewOnlyActive = false;
     this.annotationAvailable = null;
+    this.annotationDetail = null;
     // 光标的槽位是被控端为一个会话分配的：新的会话从头开始
     this.cursorSlots.clear();
     // 在连接之前清掉旧提示：被控端紧跟在 Hello 后面发的提示可能比 connect 的返回值先到
@@ -503,6 +531,7 @@ export class RemoteSession {
       // A Closed event already decided whether to retry. An old failure must
       // not overwrite that decision, or restart a deliberately declined call.
       if (!this.attempt.accepts(gen) || this.disposed) return;
+      this.recordDiagnostic("connectFailed", { reason: toProblem(e).kind });
       throw e;
     } finally {
       this.attempt.finish(gen);
@@ -693,6 +722,7 @@ export class RemoteSession {
         // iPhone / iPad 只能看（iOS 不允许别的应用注入触摸）：说一声，免得以为是出了问题
         if (ev.platform === "ios") this.notice = { kind: "iosViewOnly" };
         this.hostVersion = ev.version;
+        this.recordDiagnostic("connected", { hostVersion: ev.version, hostOs: ev.os });
         this.maxStreams = Math.max(1, ev.maxStreams ?? 1);
         this.setShown(ev.displays, ev.current, ev.shown);
         this.hostCodecs = ev.codecs;
@@ -724,13 +754,16 @@ export class RemoteSession {
         // 工具栏、画质面板显示的是第 0 路画面的编码器（各路的画质设置一样）
         if ((ev.stream ?? 0) !== 0) return;
         this.encoder = { codec: ev.codec, name: ev.name, hardware: ev.hardware, width: ev.width, height: ev.height };
+        this.recordDiagnostic("encoder", { ...this.encoder });
         break;
       case "mic":
         this.micState = ev.state;
         this.micDetail = ev.detail;
+        this.recordDiagnostic("mic", { state: ev.state });
         this.syncMic();
         break;
       case "viewOnly": {
+        this.recordDiagnostic("viewOnly", { enabled: ev.enabled });
         const wasWatching = this.viewOnly;
         this.viewOnlySupported = api.kind === "desktop" && OS === "win" && this.hostPlatform === "windows";
         this.viewOnlyActive = ev.enabled;
@@ -738,6 +771,7 @@ export class RemoteSession {
         this.viewOnlyWanted = ev.enabled;
         if (!ev.enabled) {
           this.annotationAvailable = null;
+          this.annotationDetail = null;
           this.annotations.reset();
         }
         if (wasWatching && !ev.enabled && this.sid !== null) {
@@ -751,11 +785,14 @@ export class RemoteSession {
       case "annotationReady":
         if (!this.viewOnlyActive) return;
         this.annotationAvailable = ev.available;
+        this.annotationDetail = ev.available ? null : ev.detail ?? null;
+        this.recordDiagnostic("annotationReady", { available: ev.available, detail: this.annotationDetail });
         if (this.canAnnotate) this.layoutAnnotations();
         else this.annotations.reset();
         break;
       case "privacy":
         this.privacyState = ev.state;
+        this.recordDiagnostic("privacy", { state: ev.state });
         this.privacyDetail = ev.detail;
         // 开关跟着对方说的变：别的控制端打开 / 关掉了、没能打开，都以对方的为准
         this.privacyWanted = ev.state === "on" || ev.state === "starting";
@@ -768,6 +805,7 @@ export class RemoteSession {
         break;
       case "notice": {
         const n = ev.notice;
+        this.recordDiagnostic("notice", { kind: n.kind, detail: "detail" in n ? n.detail : null });
         if (n.kind === "captureRecovered" || n.kind === "audioRecovered") {
           // 对方的问题自己恢复了：撤下对应的提示（别的提示不动）
           if (n.kind === "audioRecovered") this.audioError = null;
@@ -799,6 +837,7 @@ export class RemoteSession {
       }
       case "closed":
         if (this.disposed) return;
+        this.recordDiagnostic("closed", { reason: ev.reason.kind, retry: ev.retry });
         this.annotations.reset();
         this.attempt.invalidate();
         clearTimeout(this.retryTimer);
@@ -1445,6 +1484,7 @@ export class RemoteSession {
       || this.viewOnlyPending || this.viewOnly === enabled) return;
     this.viewOnlyWanted = enabled;
     this.viewOnlyPending = true;
+    this.recordDiagnostic("viewOnlyRequested", { enabled });
     if (!enabled) this.annotations.reset();
     if (enabled) {
       for (const input of this.inputs) input.releaseAll();
@@ -1454,8 +1494,9 @@ export class RemoteSession {
     }
     this.applyCursor();
     this.emit();
-    void api.command({ cmd: "viewOnly", sid, enabled }).catch(() => {
+    void api.command({ cmd: "viewOnly", sid, enabled }).catch((err: unknown) => {
       if (this.sid !== sid) return;
+      this.recordDiagnostic("viewOnlyCommandFailed", { reason: toProblem(err).kind });
       this.command({ cmd: "disconnect", sid });
       this.sid = null;
       this.reconnect();

@@ -261,6 +261,7 @@ const en: Record<MsgKey, Msg> = {
   "session.fullscreen": "Full screen",
   "session.exitFullscreen": "Exit full screen",
   "session.disconnect": "Disconnect",
+  "session.exportDiagnostics": "Export session diagnostics",
   "session.reconnectFailed": "Couldn't reconnect",
   "session.lost": "Connection lost",
   "session.ended": "Session ended",
