@@ -68,6 +68,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any) => Prom
           : c.cmd === "mic" ? [c.cmd, c.sid, c.enabled]
           : c.cmd === "privacy" ? [c.cmd, c.sid, c.on]
           : c.cmd === "viewOnly" ? [c.cmd, c.sid, c.enabled]
+          : c.cmd === "annotation" ? [c.cmd, c.sid, c.op, plain(c.bounds)]
           : c.cmd === "view" ? [c.cmd, c.sid, plain(c.streams)]
           : [c.cmd, c.sid],
         );
@@ -124,6 +125,30 @@ test("仅观看立即禁用远程操作，恢复控制要等被控端确认", ()
   session.onEvent({ type: "viewOnly", enabled: false });
   assert.equal(session.viewOnly, false);
   assert.deepEqual(calls.at(-1), ["clipboardSync", 7]);
+});
+
+test("批注仅在被控端确认仅观看且批注可用时发送，并携带显示器实际位置", () => {
+  const { session, calls } = sessionHarness();
+  Object.assign(session, {
+    sid: 7, state: "live", hostPlatform: "windows", input: { releaseAll() {} },
+    displays: [{ index: 0, name: "left", x: -1920, y: -120, width: 1920, height: 1080 }],
+  });
+  const op = { kind: "text", display: "left", id: 1, at: [1000, 2000], text: "这里" };
+  const sent = () => calls.filter(c => c[0] === "annotation");
+
+  session.onEvent({ type: "viewOnly", enabled: false });
+  session.setViewOnly(true);
+  session.sendAnnotation(op);
+  session.onEvent({ type: "viewOnly", enabled: true });
+  session.sendAnnotation(op);
+  assert.deepEqual(sent(), []);
+
+  session.onEvent({ type: "annotationReady", available: true });
+  session.sendAnnotation(op);
+  session.sendAnnotation({ ...op, display: "removed" });
+  session.onEvent({ type: "annotationReady", available: false });
+  session.sendAnnotation(op);
+  assert.deepEqual(sent(), [["annotation", 7, op, [-1920, -120, 1920, 1080]]]);
 });
 
 test("Closed before connect reply cannot resurrect SID, erase reason or remember a device", async () => {

@@ -734,6 +734,8 @@ impl Platform for Desktop {
                             self.mic.wanted = false;
                             self.mic.lease = None;
                             self.injector.suspend().await;
+                            #[cfg(windows)]
+                            self.presence.view_only();
                         } else {
                             self.presence.confirmed(self.session_id);
                         }

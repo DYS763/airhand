@@ -148,6 +148,111 @@ async fn open_session(
     link
 }
 
+/// 本机 Windows 回环测试，需启动独立中转并设置 AIRHAND_E2E_RELAY 和 AIRHAND_E2E_RELAY_FP。
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn e2e_windows_view_only_annotations() {
+    use airhand_proto::session::Annotation;
+
+    let server = std::env::var("AIRHAND_E2E_RELAY").expect("AIRHAND_E2E_RELAY");
+    let fingerprint = std::env::var("AIRHAND_E2E_RELAY_FP").expect("AIRHAND_E2E_RELAY_FP");
+    crate::config::apply_server(&crate::config::ServerChoice::new(&server, &fingerprint).unwrap());
+    let hub = status::new_hub();
+    let _host = HostService::start(hub.clone(), HostCode::default());
+    let (code, pairing) = wait_host(&hub).await;
+    let mut sig = airhand_link::net::connect_signal(&crate::config::link(), Role::Controller, None)
+        .await
+        .unwrap();
+    let (router, _router) = Router::start(&sig.conn);
+    let link = open_session(
+        &mut sig,
+        &router,
+        code,
+        pairing.as_deref(),
+        QualitySettings::default(),
+        false,
+        1,
+    )
+    .await;
+    let mut ctl = Ctl {
+        send: link.control.0,
+        sealer: link.control.1,
+    };
+    let mut recv = link.receiver;
+    let _registration = link.registration;
+    let display = tokio::time::timeout(Duration::from_secs(5), async {
+        let mut display = None;
+        loop {
+            match recv.recv().await.unwrap() {
+                FromHost::Control(HostMsg::Hello(hello)) => {
+                    display = hello.displays.into_iter().next()
+                }
+                FromHost::Control(HostMsg::ViewOnly { enabled: false }) => break display.unwrap(),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let mut wait_mode = async |watching| {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let FromHost::Control(HostMsg::ViewOnly { enabled }) = recv.recv().await.unwrap()
+                {
+                    assert_eq!(enabled, watching);
+                    break;
+                }
+            }
+            loop {
+                if let FromHost::Control(HostMsg::AnnotationReady { available }) =
+                    recv.recv().await.unwrap()
+                {
+                    assert_eq!(available, watching);
+                    break;
+                }
+            }
+        })
+        .await
+        .unwrap();
+    };
+    ctl.send(&ControllerMsg::ViewOnly { enabled: true }).await;
+    wait_mode(true).await;
+    let bounds = Some([
+        display.x,
+        display.y,
+        display.width as i32,
+        display.height as i32,
+    ]);
+    let name = display.name;
+    for op in [
+        Annotation::Pen {
+            display: name.clone(),
+            id: 1,
+            points: vec![[1500, 2000], [2000, 2100]],
+        },
+        Annotation::Text {
+            display: name.clone(),
+            id: 2,
+            at: [2000, 2100],
+            text: "批注测试".into(),
+        },
+        Annotation::Undo {
+            display: name,
+            id: 2,
+        },
+        Annotation::Clear,
+    ] {
+        let bounds = op.display().and(bounds);
+        ctl.send(&ControllerMsg::Annotation { op, bounds }).await;
+    }
+    ctl.send(&ControllerMsg::ViewOnly { enabled: false }).await;
+    wait_mode(false).await;
+    ctl.send(&ControllerMsg::ViewOnly { enabled: true }).await;
+    wait_mode(true).await;
+    let _ = ctl.send.finish();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore]
 async fn e2e_roundtrip() {

@@ -209,6 +209,15 @@ impl Slot {
         }
     }
 
+    /// 继续连接但只观看。仅观看会话之后断开时，无需执行结束远控时的锁屏。
+    #[cfg(windows)]
+    pub fn view_only(&self) {
+        if let Some(mut presence) = self.0.lock().unwrap().take() {
+            presence.ended = true;
+            state().live.remove(&presence.session_id);
+        }
+    }
+
     /// 会话结束了：`clean` 是正常结束（控制端断开、本机断开了它），不是的话等它重连（见模块说明）
     pub fn end(&self, clean: bool) {
         let p = self.0.lock().unwrap().take();
