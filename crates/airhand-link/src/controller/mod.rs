@@ -708,12 +708,7 @@ impl ControllerService {
     fn send(&self, sid: u32, msg: ControllerMsg) -> Result<(), Problem> {
         let sessions = self.inner.sessions.lock().unwrap();
         let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
-        if s.view_only
-            && matches!(
-                msg,
-                ControllerMsg::Privacy { .. } | ControllerMsg::Audio { enabled: true }
-            )
-        {
+        if s.view_only && matches!(msg, ControllerMsg::Privacy { .. }) {
             return Ok(());
         }
         if !s.view_only && matches!(msg, ControllerMsg::Annotation { .. }) {

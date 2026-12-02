@@ -511,6 +511,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
               </Dropdown>
             )}
           </div>
+          </>}
           <div className="menu-anchor">
             <button
               className={`tb-btn icon ${menu === "audio" ? "on" : ""}`}
@@ -555,6 +556,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
               </Dropdown>
             )}
           </div>
+          {!s.viewOnly && <>
           {s.micState !== null && s.micState !== "unsupported" && (
             // 支持麦克风转发时才显示，Windows 缺驱动时也能打开开关触发安装
             <div className="menu-anchor">

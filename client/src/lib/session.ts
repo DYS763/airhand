@@ -477,7 +477,7 @@ export class RemoteSession {
     // 开始时的画质、要不要声音、看哪几个显示器在端到端握手里就告诉对方：它一开始就按这个建编码器，
     // 不用先建一个默认的再重建（重连时知道对方有哪些显示器；第一次连时不知道，对方先看主显示器）
     const sent = this.effectiveSettings();
-    const audio = this.audioEnabled && this.foreground && !this.viewOnly;
+    const audio = this.audioEnabled && this.foreground;
     const view = this.wantedView();
     this.placeCanvases(view.map((v) => v.display));
     this.sentView = null;
@@ -742,7 +742,6 @@ export class RemoteSession {
         if (wasWatching && !ev.enabled && this.sid !== null) {
           this.command({ cmd: "clipboardSync", sid: this.sid, enabled: this.clipboardSync });
         }
-        this.syncAudio();
         this.syncMic();
         this.applyCursor();
         if (ev.enabled) this.layoutAnnotations();
@@ -1411,7 +1410,7 @@ export class RemoteSession {
   }
 
   private syncAudio() {
-    const want = this.audioEnabled && this.foreground && this.sid !== null && !this.disposed && !this.viewOnly;
+    const want = this.audioEnabled && this.foreground && this.sid !== null && !this.disposed;
     if (want === this.audioOn) return;
     this.audioOn = want;
     if (want) this.audio.enable();
@@ -1450,7 +1449,6 @@ export class RemoteSession {
       this.remoteFiles = null;
       this.micEnabled = false;
       this.syncMic();
-      this.syncAudio();
     }
     this.applyCursor();
     this.emit();

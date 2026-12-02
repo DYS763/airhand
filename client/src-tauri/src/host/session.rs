@@ -651,7 +651,7 @@ impl Platform for Desktop {
         // 开始时的画质和看哪几个显示器在握手里：编码器一开始就按它建，不用先建一个默认的、等设置到了再重建
         self.settings = start.settings;
         self.apply_view(view).await;
-        if start.audio && !self.view_only {
+        if start.audio {
             self.subscribe_audio()?;
         }
         let status = mic::probe(self.session_id).await;
@@ -687,7 +687,6 @@ impl Platform for Desktop {
                     | Request::ClipboardFiles(_)
                     | Request::Privacy(_)
                     | Request::Mic(true)
-                    | Request::Audio(true)
             )
         {
             return Ok(());
@@ -730,7 +729,6 @@ impl Platform for Desktop {
                                 self.screens.set_privacy(false);
                                 self.privacy_at_start = false;
                             }
-                            self.sound = None;
                             self.mic.wanted = false;
                             self.mic.lease = None;
                             self.injector.suspend().await;

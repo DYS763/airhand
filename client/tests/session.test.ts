@@ -65,7 +65,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any) => Prom
       command: async (c: any) => {
         calls.push(
           c.cmd === "settings" ? [c.cmd, c.sid, c.settings]
-          : c.cmd === "mic" ? [c.cmd, c.sid, c.enabled]
+          : c.cmd === "mic" || c.cmd === "audio" ? [c.cmd, c.sid, c.enabled]
           : c.cmd === "privacy" ? [c.cmd, c.sid, c.on]
           : c.cmd === "viewOnly" ? [c.cmd, c.sid, c.enabled]
           : c.cmd === "annotation" ? [c.cmd, c.sid, c.op, plain(c.bounds)]
@@ -125,6 +125,35 @@ test("仅观看立即禁用远程操作，恢复控制要等被控端确认", ()
   session.onEvent({ type: "viewOnly", enabled: false });
   assert.equal(session.viewOnly, false);
   assert.deepEqual(calls.at(-1), ["clipboardSync", 7]);
+});
+
+test("切到仅观看保留声音，且仍可静音、重新开启和带声音重连", async () => {
+  let opts: any;
+  const { session, calls } = sessionHarness(async (_code, _resume, options) => {
+    opts = options;
+    return granted;
+  });
+  Object.assign(session, {
+    sid: 7, state: "live", hostPlatform: "windows", input: { releaseAll() {}, reset() {} },
+    audioEnabled: true, audioOn: true, foreground: true,
+    audio: { enable() {}, disable() {} },
+  });
+  delete session.syncAudio;
+  const audioCommands = () => calls.filter(c => c[0] === "audio");
+
+  session.onEvent({ type: "viewOnly", enabled: false });
+  session.setViewOnly(true);
+  session.onEvent({ type: "viewOnly", enabled: true });
+  assert.equal(session.audioOn, true);
+  assert.deepEqual(audioCommands(), []);
+
+  session.setAudioEnabled(false);
+  session.setAudioEnabled(true);
+  assert.deepEqual(audioCommands(), [["audio", 7, false], ["audio", 7, true]]);
+
+  await session.start();
+  assert.equal(opts.viewOnly, true);
+  assert.equal(opts.audio, true);
 });
 
 test("批注仅在被控端确认仅观看且批注可用时发送，并携带显示器实际位置", () => {
