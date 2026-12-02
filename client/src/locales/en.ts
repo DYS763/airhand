@@ -205,6 +205,7 @@ const en: Record<MsgKey, Msg> = {
   "session.annotationPen": "Pen",
   "session.annotationTextTool": "Text",
   "session.annotationUndo": "Undo",
+  "session.annotationUndoShortcut": "Undo (Ctrl+Z)",
   "session.annotationUnavailable": "Remote annotations unavailable",
   "session.annotationClear": "Clear",
   "session.annotationText": "Enter annotation text",
