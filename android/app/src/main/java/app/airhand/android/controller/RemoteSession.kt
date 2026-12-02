@@ -102,6 +102,13 @@ class RemoteSession(
     /** 被控端的提示，按类别（capture / audio / permissions / other）各保留一条 */
     val notices = MutableStateFlow<Map<String, Notice>>(emptyMap())
     val videoSize = MutableStateFlow<Pair<Int, Int>?>(null)
+    private val viewingLock = Any()
+    private val _viewing = MutableStateFlow(ViewingMode())
+    internal val viewing = _viewing.asStateFlow()
+    private val _annotationScreen = MutableStateFlow(AnnotationScreen())
+    internal val annotationScreen = _annotationScreen.asStateFlow()
+    @Volatile private var viewingWanted = false
+    private val controlsBlocked get() = viewOnly || viewingWanted || _viewing.value.inputBlocked
     val cursor = MutableStateFlow(CursorState())
     val audioOn = MutableStateFlow(app.settings.value.audio)
     val avSyncOn = MutableStateFlow(app.settings.value.avSync)
@@ -208,7 +215,9 @@ class RemoteSession(
     @Volatile private var audio: AudioPlayer? = null
     private var audioToken = 0L
     private val sender = InputSender { events ->
-        if (!viewOnly) command { Commands.input(it, events) }
+        synchronized(viewingLock) {
+            if (!controlsBlocked && _phase.value == Phase.Live) command { Commands.input(it, events) }
+        }
     }
 
     fun start() {
@@ -257,7 +266,11 @@ class RemoteSession(
                 val withAudio = audioOn.value && !background
                 sentAudio = withAudio
                 // 防窥模式也在握手里就说：断线重连时对方一直保持着，它的屏幕不会在重连的间隙露出来
-                val cmd = Commands.connect(code, resume, settings, hostKey, pairing, withAudio, privacyWanted)
+                val cmd = Commands.connect(
+                    code, resume, settings, hostKey, pairing, withAudio,
+                    privacy = privacyWanted && !viewingWanted,
+                    viewOnly = viewingWanted,
+                )
                 val r = runCatching { JSONObject(Native.ctlCall(h, cmd.toString())) }
                     .getOrElse { JSONObject().put("err", JSONObject().put("kind", "failed").put("detail", it.toString())) }
                 if (closed) {
@@ -269,9 +282,13 @@ class RemoteSession(
                     attempts = 0
                     onConnected(h, ok)
                     val end = pump(h, ok.getInt("sid")) ?: break
-                    sid = -1
+                    synchronized(viewingLock) {
+                        sid = -1
+                        resetViewing()
+                    }
                     resetPrivacy()
                     decoder.resetStream()
+                    videoSize.value = null
                     stats.value = null
                     stopAudio()
                     if (closed) break
@@ -321,6 +338,10 @@ class RemoteSession(
             Log.e(TAG, "session thread failed", e)
             _phase.value = Phase.Failed(Problem("failed", e.toString()))
         } finally {
+            synchronized(viewingLock) {
+                sid = -1
+                resetViewing()
+            }
             stopAudio()
             client.release()
             if (closed) _phase.value = Phase.Closed
@@ -470,9 +491,8 @@ class RemoteSession(
                     actions = e.optJSONArray("actions").strings().mapNotNull { SystemAction.fromWire(it) },
                 )
                 hello.value = h
+                updateDisplays(h.displays, h.current)
                 onHello()
-                displays.value = h.displays
-                currentDisplay.value = h.current
                 if (h.hostname.isNotBlank() && saved?.alias.isNullOrBlank()) hostName.value = h.hostname
                 // 用户选的格式；自动时选双方都支持的压缩率最高的格式（对方能编码、本机能硬件解码）
                 val best = pickCodec(codecs)
@@ -486,8 +506,7 @@ class RemoteSession(
                 e.optInt("height"),
             )
             "displays" -> {
-                displays.value = DisplayInfo.parseList(e.optJSONArray("displays"))
-                currentDisplay.value = e.optInt("current")
+                updateDisplays(DisplayInfo.parseList(e.optJSONArray("displays")), e.optInt("current"))
                 // 转了屏 / 换了屏幕：按新的尺寸重新算解码器放不放得下
                 frameLimit = null
                 refreshSettings()
@@ -522,9 +541,11 @@ class RemoteSession(
                 notices.value = m
             }
             "clipboard" -> {
+                if (controlsBlocked) return
                 val text = e.optString("text")
                 if (text.isNotEmpty()) {
                     scope.launch {
+                        if (controlsBlocked) return@launch
                         app.clipboard.write(text)
                         _clipboard.tryEmit(text)
                     }
@@ -532,17 +553,30 @@ class RemoteSession(
             }
             // 对方复制了文件：换一个 key，放进手机的剪贴板（别的应用读的时候才取），通知里可以保存到下载
             "clipboardFiles" -> {
+                if (controlsBlocked) return
                 val h = handle
                 val s = sid
                 val items = e.optJSONArray("items") ?: return
                 if (h == 0L || s < 0) return
                 scope.launch(Dispatchers.IO) {
+                    if (controlsBlocked) return@launch
                     val cmd = JSONObject().put("cmd", "remoteFiles").put("sid", s).put("clip", e.optInt("clip"))
                     val r = runCatching { JSONObject(Native.ctlCall(h, cmd.toString())) }.getOrNull() ?: return@launch
-                    if (r.has("ok")) ClipFiles.apply(app, r.getLong("ok"), items)
+                    if (r.has("ok") && !controlsBlocked) ClipFiles.apply(app, r.getLong("ok"), items)
                 }
             }
             "fileError" -> Log.w(TAG, "a clipboard file couldn't be transferred: ${e.optString("name")} (${e.optString("error")})")
+            "viewOnly" -> if (!viewOnly && os == OsKind.WINDOWS) synchronized(viewingLock) {
+                val enabled = e.optBoolean("enabled")
+                val mode = _viewing.value
+                _viewing.value = mode.confirmed(enabled)
+                if (mode.pending == null || mode.pending == enabled) viewingWanted = enabled
+            }
+            "annotationReady" -> if (!viewOnly && os == OsKind.WINDOWS) synchronized(viewingLock) {
+                val available = e.optBoolean("available")
+                e.optStringOrNull("detail")?.let { Log.w(TAG, "Windows annotations: $it") }
+                _viewing.value = _viewing.value.availability(available)
+            }
             "privacy" -> {
                 val s = PrivacyState.fromWire(e.optStringOrNull("state"))
                 // 开关跟着对方说的变：别的控制端打开 / 关掉了、没能打开，都以对方的为准
@@ -553,6 +587,41 @@ class RemoteSession(
         }
     }
 
+    private fun updateDisplays(next: List<DisplayInfo>, index: Int) = synchronized(viewingLock) {
+        val current = next.firstOrNull { it.index == index }?.let(AnnotationDisplay::from)
+        _annotationScreen.value = AnnotationScreen(next.mapNotNull(AnnotationDisplay::from).toSet(), current)
+        displays.value = next
+        currentDisplay.value = index
+    }
+
+    private fun resetViewing() {
+        _viewing.value = ViewingMode(revision = _viewing.value.revision + 1)
+        _annotationScreen.value = AnnotationScreen()
+    }
+
+    internal fun setViewingOnly(enabled: Boolean): Boolean = synchronized(viewingLock) {
+        val mode = _viewing.value
+        if (_phase.value != Phase.Live || mode.confirmed == null || mode.pending != null) return false
+        if (mode.confirmed == enabled) return true
+        val wanted = viewingWanted
+        viewingWanted = enabled
+        _viewing.value = mode.copy(pending = enabled)
+        if (command { Commands.viewOnly(it, enabled) }) return true
+        viewingWanted = wanted
+        _viewing.value = mode
+        false
+    }
+
+    internal fun sendAnnotation(revision: Long, display: AnnotationDisplay, op: AnnotationOp): Boolean =
+        synchronized(viewingLock) {
+            val mode = _viewing.value
+            val screen = _annotationScreen.value
+            if (_phase.value != Phase.Live || !mode.canAnnotate || revision != mode.revision ||
+                screen.switching || display != screen.current || (op.display != null && op.display != display)
+            ) return false
+            command { Commands.annotation(it, op) }
+        }
+
     /** 新的会话、会话断了：对方还没说它的防窥模式（不显示开关）。要不要开着（[privacyWanted]）留着，重连时告诉对方 */
     private fun resetPrivacy() {
         privacyState.value = null
@@ -560,7 +629,7 @@ class RemoteSession(
     }
 
     /** 现在能不能把手机上的文件放进对方的剪贴板（连着） */
-    fun canOfferFiles() = handle != 0L && sid >= 0 && !closed && _phase.value == Phase.Live
+    fun canOfferFiles() = handle != 0L && sid >= 0 && !closed && _phase.value == Phase.Live && !controlsBlocked
 
     /**
      * 手机上分享给 Airhand 的文件（[ClipFiles.offer]）：放进对方的剪贴板。文件描述符不管成不成都归这里：
@@ -569,7 +638,7 @@ class RemoteSession(
     fun offerFiles(files: JSONArray): Boolean {
         val h = handle
         val s = sid
-        if (h == 0L || s < 0 || closed) {
+        if (h == 0L || s < 0 || closed || controlsBlocked) {
             ClipFiles.closeFds(files)
             return false
         }
@@ -621,20 +690,26 @@ class RemoteSession(
     // ───────────────────────────── 命令 ─────────────────────────────
 
     /** 给当前会话发命令（[Commands]，`make` 拿到会话的 sid）。没连上时丢掉 */
-    private fun command(make: (sid: Int) -> JSONObject) {
+    private fun command(make: (sid: Int) -> JSONObject): Boolean {
         val h = handle
         val s = sid
-        if (h == 0L || s < 0 || closed) return
+        if (h == 0L || s < 0 || closed) return false
         val cmd = make(s)
         val r = Native.ctlCall(h, cmd.toString())
-        if (r.contains("\"err\"")) Log.w(TAG, "${cmd.optString("cmd")} failed: $r")
+        val failed = r.contains("\"err\"")
+        if (failed) Log.w(TAG, "${cmd.optString("cmd")} failed: $r")
+        return !failed
     }
 
     fun setSurface(surface: Surface?) = decoder.setSurface(surface)
 
+    internal fun refreshViewingFrame() {
+        command { Commands.keyframe(it) }
+    }
+
     /** 输入事件（触控、键盘）。`now=false` 的会和后面的鼠标移动合并 */
     fun input(events: List<Any>, now: Boolean = true) {
-        if (!viewOnly && _phase.value == Phase.Live) sender.send(events, now)
+        if (!controlsBlocked && _phase.value == Phase.Live) sender.send(events, now)
     }
 
     fun setQuality(q: Quality) {
@@ -680,7 +755,13 @@ class RemoteSession(
     }
 
     fun selectDisplay(index: Int) {
-        command { Commands.display(it, index) }
+        synchronized(viewingLock) {
+            val prior = _annotationScreen.value
+            if (prior.switching || displays.value.none { it.index == index }) return
+            val switching = _viewing.value.confirmed == true && index != currentDisplay.value
+            if (switching) _annotationScreen.value = prior.copy(switching = true)
+            if (!command { Commands.display(it, index) } && switching) _annotationScreen.value = prior
+        }
     }
 
     fun setAudio(on: Boolean) {
@@ -693,7 +774,7 @@ class RemoteSession(
      * 先显示成正在打开 / 已关闭，对方换好了再说（Windows 换成虚拟显示器要几秒）。对方还没说它的状态时只记下来
      */
     fun setPrivacy(on: Boolean) {
-        if (viewOnly) return
+        if (controlsBlocked) return
         val s = privacyState.value
         if (s != null && !s.usable) return
         privacyWanted = on
@@ -752,7 +833,7 @@ class RemoteSession(
     }
 
     fun sendClipboard(text: String) {
-        if (text.isNotEmpty()) command { Commands.clipboard(it, text) }
+        if (!controlsBlocked && text.isNotEmpty()) command { Commands.clipboard(it, text) }
     }
 
     /** 以键盘输入的方式把文本打到对方当前的输入框里 */

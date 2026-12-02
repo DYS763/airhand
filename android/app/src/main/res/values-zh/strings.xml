@@ -551,4 +551,22 @@
     <string name="tv_scale_fit">完整显示</string>
     <string name="tv_scale_fill">铺满（裁掉边缘）</string>
     <string name="tv_scale_stretch">拉伸全屏</string>
+    <string name="view_only">仅观看</string>
+    <string name="view_only_desc">观看远程画面并使用画笔标注</string>
+    <string name="view_only_resume">恢复控制</string>
+    <string name="view_only_change_failed">切换观看模式失败，请重试。</string>
+    <string name="pen_unavailable">被控电脑的标注功能暂不可用</string>
+    <string name="pen_tool">画笔</string>
+    <string name="pen_color">画笔颜色</string>
+    <string name="pen_color_value">画笔颜色 %1$s</string>
+    <string name="pen_pick">从画面取色</string>
+    <string name="pen_pick_hint">点按远程画面取色</string>
+    <string name="pen_pick_failed">暂时读不到画面，请再次点按。</string>
+    <string name="pen_undo">撤销上一笔</string>
+    <string name="pen_clear">清空所有笔迹</string>
+    <string name="pen_hex">十六进制色值</string>
+    <string name="pen_red">红色 %1$d</string>
+    <string name="pen_green">绿色 %1$d</string>
+    <string name="pen_blue">蓝色 %1$d</string>
+    <string name="pen_apply">使用颜色</string>
 </resources>

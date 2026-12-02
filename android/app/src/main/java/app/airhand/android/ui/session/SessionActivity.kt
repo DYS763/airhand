@@ -231,8 +231,16 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
      */
     @SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (::view.isInitialized && session?.phase?.value == RemoteSession.Phase.Live && view.hardwareKey(event)) return true
+        if (::view.isInitialized && view.penShortcut(event)) return true
+        if (::view.isInitialized && session?.phase?.value == RemoteSession.Phase.Live) {
+            if (view.hardwareKey(event)) return true
+        }
         return super.dispatchKeyEvent(event)
+    }
+
+    override fun dispatchKeyShortcutEvent(event: KeyEvent): Boolean {
+        if (::view.isInitialized && view.penShortcut(event)) return true
+        return super.dispatchKeyShortcutEvent(event)
     }
 
     override fun onSurface(surface: Surface?) {

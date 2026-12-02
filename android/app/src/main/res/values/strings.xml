@@ -558,4 +558,22 @@
     <string name="tv_scale_fit">Fit</string>
     <string name="tv_scale_fill">Fill (crop edges)</string>
     <string name="tv_scale_stretch">Stretch</string>
+    <string name="view_only">View only</string>
+    <string name="view_only_desc">Watch the remote screen and draw annotations</string>
+    <string name="view_only_resume">Resume control</string>
+    <string name="view_only_change_failed">Could not switch viewing mode. Try again.</string>
+    <string name="pen_unavailable">Annotations are unavailable on the remote computer</string>
+    <string name="pen_tool">Pen</string>
+    <string name="pen_color">Pen color</string>
+    <string name="pen_color_value">Pen color %1$s</string>
+    <string name="pen_pick">Pick color from screen</string>
+    <string name="pen_pick_hint">Tap the remote screen to pick a color</string>
+    <string name="pen_pick_failed">Could not read the frame. Tap again to retry.</string>
+    <string name="pen_undo">Undo last stroke</string>
+    <string name="pen_clear">Clear all strokes</string>
+    <string name="pen_hex">Hex color</string>
+    <string name="pen_red">Red %1$d</string>
+    <string name="pen_green">Green %1$d</string>
+    <string name="pen_blue">Blue %1$d</string>
+    <string name="pen_apply">Use color</string>
 </resources>

@@ -1,5 +1,6 @@
 package app.airhand.android.ui.session
 
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -51,6 +52,8 @@ import androidx.compose.material.icons.outlined.SportsEsports
 import androidx.compose.material.icons.outlined.StayCurrentLandscape
 import androidx.compose.material.icons.outlined.StayCurrentPortrait
 import androidx.compose.material.icons.outlined.TouchApp
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.automirrored.outlined.VolumeOff
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.WarningAmber
@@ -181,6 +184,9 @@ fun PhoneSession(
     val privacy by session.privacyState.collectAsState()
     val privacyDetail by session.privacyDetail.collectAsState()
     val phase by session.phase.collectAsState()
+    val viewing by session.viewing.collectAsState()
+    val annotationScreen by session.annotationScreen.collectAsState()
+    val observing = viewing.inputBlocked
     // 连上之后以对方报告的平台为准
     val os = hello?.platform?.takeIf { it != OsKind.UNKNOWN } ?: OsKind.of(hostOs)
     val touch = hello?.touch == true
@@ -195,7 +201,8 @@ fun PhoneSession(
     LaunchedEffect(privacy) { if (privacy != PrivacyState.FAILED) dismissed = dismissed - PRIVACY_NOTICE }
     val gm = gestureMode(mode, os, touch)
     val tipKey = gm.name.lowercase()
-    val showTips = phase == RemoteSession.Phase.Live && video != null && tipKey !in settings.tipsSeen
+    val live = phase == RemoteSession.Phase.Live && video != null
+    val showTips = !observing && live && tipKey !in settings.tipsSeen
 
     // 游戏按键：只在控制电脑时有（手机那边是触摸，没有键盘可按）
     val games by app.games.flow.collectAsState()
@@ -204,6 +211,19 @@ fun PhoneSession(
     var editor by remember { mutableStateOf<LayoutEditor?>(null) }
     LaunchedEffect(editor) { view.editor = editor }
     DisposableEffect(Unit) { onDispose { view.editor = null } }
+    DisposableEffect(session, view) {
+        view.sendAnnotation = session::sendAnnotation
+        onDispose { view.sendAnnotation = null }
+    }
+    LaunchedEffect(viewing, annotationScreen, live) {
+        if (view.configureViewing(viewing, annotationScreen, live)) session.refreshViewingFrame()
+    }
+    LaunchedEffect(observing) {
+        if (observing) {
+            keyboardOpen.value = false
+            editor = null
+        }
+    }
 
     val displays by session.displays.collectAsState()
     val currentDisplay by session.currentDisplay.collectAsState()
@@ -229,7 +249,7 @@ fun PhoneSession(
     }
 
     // 键盘：按钮 / 三指点击打开；用系统的返回收起时同步状态
-    val imeVisible = WindowInsets.isImeVisible
+    val imeVisible = !observing && WindowInsets.isImeVisible
     var imeWasVisible by remember { mutableStateOf(false) }
     LaunchedEffect(keyboardOpen.value) { if (keyboardOpen.value) view.showKeyboard() else view.hideKeyboard() }
     LaunchedEffect(imeVisible) {
@@ -242,7 +262,9 @@ fun PhoneSession(
     val imeBottom = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
     val keysBar = if (imeVisible) (if (landscape) 36.dp else 44.dp) else 0.dp
     val navActions = listOf(SystemAction.BACK, SystemAction.HOME, SystemAction.RECENTS).filter { it in actions }
-    val navBar = if (navActions.isNotEmpty() && settings.navKeys && !imeVisible) 48.dp else 0.dp
+    val navBar = if (!observing && navActions.isNotEmpty() && settings.navKeys && !imeVisible) 48.dp else 0.dp
+    val showPenBar = live && viewing.canAnnotate
+    val penBarSpace = if (showPenBar) 60.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() else 0.dp
     // 画面不跟着键盘缩小：键盘和特殊键挡着多高告诉 RemoteView，它把画面（放不下时是光标所在的地方）挪到键盘上面
     val density = LocalDensity.current
     val imeInsetPx = if (imeVisible) with(density) { (imeBottom + keysBar).toPx() } else 0f
@@ -253,21 +275,29 @@ fun PhoneSession(
             factory = { view },
             modifier = Modifier
                 .fillMaxSize()
-                .padding(bottom = navBar),
+                .padding(bottom = navBar + penBarSpace),
         )
 
         val covered = SessionStatus(session, big = false, onExit = onExit)
 
         // 游戏按键：连上了、没盖住、没开键盘（键盘会挡住）、没在编辑时才显示；收起、换方案都先松开按着的键
-        val live = phase == RemoteSession.Phase.Live && video != null
-        val showGame = gameOn && live && !covered && !imeVisible && editor == null
+        val showGame = !observing && gameOn && live && !covered && !imeVisible && editor == null
         LaunchedEffect(showGame, gameLayout) { view.setGame(if (showGame) gameLayout else null) }
+
+        if (showPenBar && !covered) {
+            PenToolbar(
+                view,
+                Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.safeDrawing).padding(bottom = 6.dp),
+            )
+        }
 
         // 被控端的提示（采集失败、不能操作……）和本机的问题
         val messages = notices.entries.filter { it.key !in dismissed }.map { it.key to Messages.notice(ctx, it.value, os) } +
             listOfNotNull(
                 audioError?.let { "localAudio" to ctx.getString(R.string.audio_playback_failed, it) },
                 (PRIVACY_NOTICE to ctx.getString(R.string.privacy_failed, privacyDetail ?: "—")).takeIf { privacy == PrivacyState.FAILED },
+                ("annotation" to ctx.getString(R.string.pen_unavailable))
+                    .takeIf { live && viewing.confirmed == true && viewing.pending == null && viewing.annotationReady == false },
             ).filter { it.first !in dismissed }
         if (editor == null) {
             Column(
@@ -324,8 +354,8 @@ fun PhoneSession(
 
         if (!covered && editor == null) {
             MenuHandle(
-                bottomInset = imeBottom + keysBar + navBar,
-                doubleTapKeyboard = settings.doubleTapKeyboard,
+                bottomInset = (if (observing) 0.dp else imeBottom) + keysBar + navBar + (if (showPenBar) 60.dp else 0.dp),
+                doubleTapKeyboard = !observing && settings.doubleTapKeyboard,
                 onClick = {
                     page = Page.MAIN
                     menu = true
@@ -375,6 +405,13 @@ fun PhoneSession(
                 when (page) {
                     Page.MAIN -> MainMenu(
                         session, name, landscape, gameOn,
+                        onViewing = { enabled ->
+                            if (session.setViewingOnly(enabled)) {
+                                menu = false
+                            } else {
+                                Toast.makeText(ctx, R.string.view_only_change_failed, Toast.LENGTH_SHORT).show()
+                            }
+                        },
                         onRotate = {
                             menu = false
                             onRotate()
@@ -644,6 +681,7 @@ private fun MainMenu(
     name: String,
     landscape: Boolean,
     gameOn: Boolean,
+    onViewing: (Boolean) -> Unit,
     onRotate: () -> Unit,
     onKeyboard: () -> Unit,
     onPage: (Page) -> Unit,
@@ -659,6 +697,7 @@ private fun MainMenu(
     val hostOs by session.hostOs.collectAsState()
     val safety by session.safety.collectAsState()
     val privacy by session.privacyState.collectAsState()
+    val viewing by session.viewing.collectAsState()
 
     Row(Modifier.padding(horizontal = 20.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         OsAvatar(hostOs, 40.dp)
@@ -698,7 +737,13 @@ private fun MainMenu(
         maxItemsInEachRow = 4,
     ) {
         val cell = Modifier.weight(1f)
-        Action(Icons.Outlined.Keyboard, stringResource(R.string.menu_keyboard), cell, onClick = onKeyboard)
+        if (viewing.inputBlocked) {
+            Action(Icons.Outlined.VisibilityOff, stringResource(R.string.view_only_resume), cell, enabled = viewing.pending == null) {
+                onViewing(false)
+            }
+        } else {
+            Action(Icons.Outlined.Keyboard, stringResource(R.string.menu_keyboard), cell, onClick = onKeyboard)
+        }
         Action(
             if (audioOn) Icons.AutoMirrored.Outlined.VolumeUp else Icons.AutoMirrored.Outlined.VolumeOff,
             stringResource(if (audioOn) R.string.menu_sound_on else R.string.menu_sound_off),
@@ -716,6 +761,15 @@ private fun MainMenu(
 
     HorizontalDivider(Modifier.padding(horizontal = 20.dp, vertical = 6.dp))
 
+    if (viewing.confirmed == false && viewing.pending == null) {
+        ListItem(
+            headlineContent = { Text(stringResource(R.string.view_only)) },
+            supportingContent = { Text(stringResource(R.string.view_only_desc)) },
+            leadingContent = { Icon(Icons.Outlined.Visibility, null) },
+            modifier = Modifier.clickable { onViewing(true) },
+        )
+    }
+
     // 固定 6 个一级分类（2×3），与首页「设置」完全对齐，后续新增细分项不再膨胀主菜单
     FlowRow(
         Modifier.padding(horizontal = 12.dp),
@@ -724,9 +778,11 @@ private fun MainMenu(
         val cell = Modifier.weight(1f)
         Action(Icons.Outlined.HighQuality, stringResource(R.string.cat_video), cell, active = privacy?.active == true) { onPage(Page.VIDEO) }
         Action(Icons.AutoMirrored.Outlined.VolumeUp, stringResource(R.string.cat_audio), cell, active = avSyncOn && audioOn) { onPage(Page.AUDIO) }
-        Action(Icons.Outlined.Mouse, stringResource(R.string.cat_mouse_touch), cell, active = mouseLock) { onPage(Page.MOUSE_TOUCH) }
-        Action(Icons.Outlined.KeyboardCommandKey, stringResource(R.string.cat_keyboard), cell) { onPage(Page.KEYBOARD) }
-        Action(Icons.Outlined.SportsEsports, stringResource(R.string.cat_on_screen_keys), cell, active = gameOn) { onPage(Page.ON_SCREEN_KEYS) }
+        if (!viewing.inputBlocked) {
+            Action(Icons.Outlined.Mouse, stringResource(R.string.cat_mouse_touch), cell, active = mouseLock) { onPage(Page.MOUSE_TOUCH) }
+            Action(Icons.Outlined.KeyboardCommandKey, stringResource(R.string.cat_keyboard), cell) { onPage(Page.KEYBOARD) }
+            Action(Icons.Outlined.SportsEsports, stringResource(R.string.cat_on_screen_keys), cell, active = gameOn) { onPage(Page.ON_SCREEN_KEYS) }
+        }
         Action(Icons.AutoMirrored.Outlined.HelpOutline, stringResource(R.string.menu_help), cell) { onPage(Page.HELP) }
     }
 }
@@ -981,6 +1037,7 @@ private fun VideoCategoryPage(
 ) {
     val displays by session.displays.collectAsState()
     val privacy by session.privacyState.collectAsState()
+    val viewing by session.viewing.collectAsState()
 
     ToggleRow(
         title = stringResource(R.string.show_stats),
@@ -1007,7 +1064,7 @@ private fun VideoCategoryPage(
         Displays(session, onDone = onClose)
     }
 
-    if (privacy != null) {
+    if (privacy != null && !viewing.inputBlocked) {
         MenuSection(stringResource(R.string.privacy_toggle))
         Privacy(session, os)
     }
