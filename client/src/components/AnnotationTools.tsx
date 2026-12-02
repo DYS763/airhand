@@ -3,7 +3,8 @@ import type { RemoteSession } from "../lib/session";
 
 export function AnnotationTools({ session }: { session: RemoteSession }) {
   if (!session.canAnnotate) {
-    if (!session.viewOnlySupported || !session.viewOnly || session.viewOnlyPending || session.state !== "live") return null;
+    if (!session.viewOnlySupported || !session.viewOnly || session.viewOnlyPending
+      || session.state !== "live" || session.annotationAvailable !== false) return null;
     return <span className="tb-btn" role="status">{t("session.annotationUnavailable")}</span>;
   }
   return (

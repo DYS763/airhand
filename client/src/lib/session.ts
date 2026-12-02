@@ -161,12 +161,13 @@ export class RemoteSession {
   viewOnlyPending = false;
   private viewOnlyActive = false;
   private viewOnlyWanted = false;
-  annotationAvailable = false;
+  /** null 表示还在等被控端上报批注可用性。 */
+  annotationAvailable: boolean | null = null;
   private readonly annotations = new SessionAnnotations((op) => this.sendAnnotation(op));
 
   get canAnnotate() {
     return this.viewOnlySupported && this.viewOnlyActive && !this.viewOnlyPending &&
-      this.annotationAvailable && this.state === "live";
+      this.annotationAvailable === true && this.state === "live";
   }
   get annotationTool() { return this.annotations.tool; }
 
@@ -459,7 +460,7 @@ export class RemoteSession {
     this.viewOnlySupported = false;
     this.viewOnlyPending = false;
     this.viewOnlyActive = false;
-    this.annotationAvailable = false;
+    this.annotationAvailable = null;
     // 光标的槽位是被控端为一个会话分配的：新的会话从头开始
     this.cursorSlots.clear();
     // 在连接之前清掉旧提示：被控端紧跟在 Hello 后面发的提示可能比 connect 的返回值先到
@@ -736,7 +737,7 @@ export class RemoteSession {
         this.viewOnlyPending = false;
         this.viewOnlyWanted = ev.enabled;
         if (!ev.enabled) {
-          this.annotationAvailable = false;
+          this.annotationAvailable = null;
           this.annotations.reset();
         }
         if (wasWatching && !ev.enabled && this.sid !== null) {
@@ -748,6 +749,7 @@ export class RemoteSession {
         break;
       }
       case "annotationReady":
+        if (!this.viewOnlyActive) return;
         this.annotationAvailable = ev.available;
         if (this.canAnnotate) this.layoutAnnotations();
         else this.annotations.reset();

@@ -169,6 +169,7 @@ test("批注仅在被控端确认仅观看且批注可用时发送，并携带�
   session.setViewOnly(true);
   session.sendAnnotation(op);
   session.onEvent({ type: "viewOnly", enabled: true });
+  assert.equal(session.annotationAvailable, null);
   session.sendAnnotation(op);
   assert.deepEqual(sent(), []);
 
@@ -176,8 +177,19 @@ test("批注仅在被控端确认仅观看且批注可用时发送，并携带�
   session.sendAnnotation(op);
   session.sendAnnotation({ ...op, display: "removed" });
   session.onEvent({ type: "annotationReady", available: false });
+  assert.equal(session.annotationAvailable, false);
   session.sendAnnotation(op);
   assert.deepEqual(sent(), [["annotation", 7, op, [-1920, -120, 1920, 1080]]]);
+
+  session.onEvent({ type: "annotationReady", available: true });
+  assert.equal(session.canAnnotate, true);
+  session.setViewOnly(false);
+  session.onEvent({ type: "viewOnly", enabled: false });
+  session.onEvent({ type: "annotationReady", available: false });
+  session.setViewOnly(true);
+  session.onEvent({ type: "viewOnly", enabled: true });
+  assert.equal(session.annotationAvailable, null);
+  assert.equal(session.canAnnotate, false);
 });
 
 test("Closed before connect reply cannot resurrect SID, erase reason or remember a device", async () => {
