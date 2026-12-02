@@ -264,6 +264,12 @@ pub(crate) fn request(m: ControllerMsg) -> Option<Request> {
         ControllerMsg::Mic { enabled } => Request::Mic(enabled),
         ControllerMsg::Privacy { on } => Request::Privacy(on),
         ControllerMsg::ViewOnly { enabled } => Request::ViewOnly(enabled),
+        ControllerMsg::Annotation { op, bounds }
+            if op.valid() && op.display().is_some() == bounds.is_some() =>
+        {
+            Request::Annotation { op, bounds }
+        }
+        ControllerMsg::Annotation { .. } => return None,
         // 直连的回答交给直连任务，剪贴板里的文件交给 Files（都在读任务里）
         ControllerMsg::Direct(_) | ControllerMsg::Files(_) => return None,
     })
@@ -792,6 +798,66 @@ mod tests {
         assert_eq!(
             request(ControllerMsg::Settings(wild)),
             Some(Request::Settings(wild.sanitized()))
+        );
+    }
+
+    #[test]
+    fn only_bounded_annotation_operations_reach_the_platform() {
+        use airhand_proto::session::{ANNOTATION_SCALE, Annotation};
+        let op = Annotation::Pen {
+            display: "DISPLAY2".into(),
+            id: 1,
+            points: vec![[0, ANNOTATION_SCALE]],
+        };
+        let bounds = Some([-1920, 0, 1920, 1080]);
+        let wire = ControllerMsg::Annotation {
+            op: op.clone(),
+            bounds,
+        };
+        let bytes = airhand_proto::framing::to_vec(&wire);
+        let decoded = airhand_proto::framing::decode_known(&bytes).unwrap();
+        assert_eq!(
+            request(decoded),
+            Some(Request::Annotation {
+                op: op.clone(),
+                bounds
+            })
+        );
+        assert_eq!(
+            request(ControllerMsg::Annotation { op, bounds: None }),
+            None
+        );
+        let invalid = Annotation::Pen {
+            display: "DISPLAY2".into(),
+            id: 1,
+            points: vec![[ANNOTATION_SCALE + 1, 0]],
+        };
+        assert_eq!(
+            request(ControllerMsg::Annotation {
+                op: invalid,
+                bounds
+            }),
+            None
+        );
+        let text = Annotation::Text {
+            display: "DISPLAY2".into(),
+            id: 2,
+            at: [0, 0],
+            text: "字".repeat(201),
+        };
+        assert_eq!(
+            request(ControllerMsg::Annotation { op: text, bounds }),
+            None
+        );
+        assert_eq!(
+            request(ControllerMsg::Annotation {
+                op: Annotation::Clear,
+                bounds: None
+            }),
+            Some(Request::Annotation {
+                op: Annotation::Clear,
+                bounds: None
+            }),
         );
     }
 

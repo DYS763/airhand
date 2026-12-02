@@ -655,6 +655,7 @@ impl Platform for Desktop {
             return Ok(());
         }
         match req {
+            Request::Annotation { .. } => {}
             Request::ViewOnly(enabled) => {
                 if cfg!(windows) {
                     if self.view_only != enabled {

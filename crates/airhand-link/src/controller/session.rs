@@ -236,7 +236,12 @@ pub struct UiClosed;
 )]
 pub enum SessionEvent {
     /// 被控端确认的仅观看模式。支持该功能的被控端在 Hello 后发一次。
-    ViewOnly { enabled: bool },
+    ViewOnly {
+        enabled: bool,
+    },
+    AnnotationReady {
+        available: bool,
+    },
     /// 会话开始了。`codecs` / `actions` 里只有本机认识的；本机不认识的平台（对方的版本更新）报成 `linux`。
     /// `current`：第 0 路画面是哪个显示器；`shown`：每一路画面是哪个显示器（见 [`SessionEvent::Displays`]）；
     /// `max_streams`：对方最多能同时发几路画面（同时看几个显示器，至少 1）
@@ -285,15 +290,25 @@ pub enum SessionEvent {
         direct: bool,
     },
     /// 被控端发来的提示，由控制台按自己的界面语言显示
-    Notice { notice: NoticeView },
+    Notice {
+        notice: NoticeView,
+    },
     /// 被控端复制了文本（只发给浏览器，见 [`super::Frontend::Browser`]；桌面版直接写入本机剪贴板）
-    Clipboard { text: String },
+    Clipboard {
+        text: String,
+    },
     /// 被控端复制了文件（只发给浏览器、Android，见 [`super::Frontend::Browser`]；桌面版直接放进本机剪贴板）：
     /// 用户选中的那几项。界面要内容时从 [`super::ControllerService::remote_files`] 取（编号是 `clip`）
-    ClipboardFiles { clip: u32, items: Vec<FileEntry> },
+    ClipboardFiles {
+        clip: u32,
+        items: Vec<FileEntry>,
+    },
     /// 剪贴板里的文件传不了（被控端那边的、本机这边的）：`name` 是哪个文件，`error` 是为什么
     /// （例如只能走中转、又超过了服务器允许的大小），界面按自己的语言显示
-    FileError { name: String, error: FileError },
+    FileError {
+        name: String,
+        error: FileError,
+    },
     /// 被控端现在能不能接本机的麦克风（见 [`super`] 的"麦克风"）：会话开始时一次，之后有变化再来。
     /// 被控端不支持（版本旧）时不会有。`detail`：出错时给排查问题用的技术信息（英文）
     Mic {
@@ -307,7 +322,10 @@ pub enum SessionEvent {
         detail: Option<String>,
     },
     /// `retry=false` 表示对方主动断开，不应自动重连
-    Closed { reason: Problem, retry: bool },
+    Closed {
+        reason: Problem,
+        retry: bool,
+    },
 }
 
 /// [`Notice`] 发给控制台时的 JSON 形状：`{ "kind": "captureFailed", "detail": "..." }`
@@ -803,6 +821,9 @@ pub(super) async fn run(
                 }
                 HostMsg::ViewOnly { enabled } => {
                     let _ = out.event(SessionEvent::ViewOnly { enabled });
+                }
+                HostMsg::AnnotationReady { available } => {
+                    let _ = out.event(SessionEvent::AnnotationReady { available });
                 }
             }
         }

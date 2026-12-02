@@ -235,6 +235,12 @@ pub enum HostMsg {
         #[n(0)]
         enabled: bool,
     },
+    /// Windows 被控端的批注覆盖层是否可用。
+    #[n(16)]
+    AnnotationReady {
+        #[n(0)]
+        available: bool,
+    },
 }
 
 open_enum! {
@@ -311,7 +317,8 @@ impl HostMsg {
             | HostMsg::Direct(_)
             | HostMsg::Mic { .. }
             | HostMsg::Privacy { .. }
-            | HostMsg::ViewOnly { .. } => SessionLane::Control,
+            | HostMsg::ViewOnly { .. }
+            | HostMsg::AnnotationReady { .. } => SessionLane::Control,
         }
     }
 }
@@ -692,6 +699,87 @@ pub enum ControllerMsg {
         #[n(0)]
         enabled: bool,
     },
+    /// 当前桌面上的批注。bounds 是控制端看到的 [x, y, 宽, 高]，换屏后可据此丢弃旧请求。
+    #[n(15)]
+    Annotation {
+        #[n(0)]
+        op: Annotation,
+        #[n(1)]
+        bounds: Option<[i32; 4]>,
+    },
+}
+
+pub const ANNOTATION_SCALE: u16 = 10_000;
+pub const MAX_ANNOTATION_POINTS: usize = 2048;
+pub const MAX_ANNOTATIONS_PER_DISPLAY: usize = 64;
+
+#[derive(Encode, Decode, Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum Annotation {
+    #[n(0)]
+    Pen {
+        #[n(0)]
+        display: String,
+        #[n(1)]
+        id: u32,
+        #[n(2)]
+        points: Vec<[u16; 2]>,
+    },
+    #[n(1)]
+    Text {
+        #[n(0)]
+        display: String,
+        #[n(1)]
+        id: u32,
+        #[n(2)]
+        at: [u16; 2],
+        #[n(3)]
+        text: String,
+    },
+    #[n(2)]
+    Undo {
+        #[n(0)]
+        display: String,
+        #[n(1)]
+        id: u32,
+    },
+    #[n(3)]
+    Clear,
+}
+
+impl Annotation {
+    pub fn display(&self) -> Option<&str> {
+        match self {
+            Self::Pen { display, .. } | Self::Text { display, .. } | Self::Undo { display, .. } => {
+                Some(display)
+            }
+            Self::Clear => None,
+        }
+    }
+
+    pub fn valid(&self) -> bool {
+        let valid_point = |p: &[u16; 2]| p.iter().all(|&value| value <= ANNOTATION_SCALE);
+        if self
+            .display()
+            .is_some_and(|name| name.is_empty() || name.len() > 128)
+        {
+            return false;
+        }
+        match self {
+            Self::Pen { id, points, .. } => {
+                *id != 0 && (1..=64).contains(&points.len()) && points.iter().all(valid_point)
+            }
+            Self::Text { id, at, text, .. } => {
+                *id != 0
+                    && valid_point(at)
+                    && !text.trim().is_empty()
+                    && text.encode_utf16().count() <= 200
+                    && !text.chars().any(char::is_control)
+            }
+            Self::Undo { id, .. } => *id != 0,
+            Self::Clear => true,
+        }
+    }
 }
 
 impl ControllerMsg {
@@ -709,7 +797,8 @@ impl ControllerMsg {
             | Self::Direct(_)
             | Self::Mic { .. }
             | Self::Privacy { .. }
-            | Self::ViewOnly { .. } => SessionLane::Control,
+            | Self::ViewOnly { .. }
+            | Self::Annotation { .. } => SessionLane::Control,
         }
     }
 }

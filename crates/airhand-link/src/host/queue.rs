@@ -77,6 +77,7 @@ impl Place {
             | HostMsg::Mic { .. }
             | HostMsg::Privacy { .. }
             | HostMsg::ViewOnly { .. }
+            | HostMsg::AnnotationReady { .. }
             | HostMsg::Files(_) => queued(None),
         }
     }
