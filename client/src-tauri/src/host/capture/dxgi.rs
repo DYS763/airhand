@@ -1103,6 +1103,7 @@ mod tests {
                 display: display.name.clone(),
                 id: 1,
                 points: vec![[1000, 5000], [9000, 5000]],
+                color: None,
             }
         ));
         tokio::time::sleep(Duration::from_millis(250)).await;

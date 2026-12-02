@@ -37,6 +37,8 @@ export interface ViewOutput {
   size(stream: number, w: number, h: number): void;
   /** 光标包（见 media.ts） */
   cursor(pkt: Uint8Array): void;
+  /** 批注取色结果（24 位 RGB），没有可取色的画面时为 null */
+  pixel(request: number, color: number | null): void;
   /** 本机实际解不了这种格式 */
   undecodable(codec: Codec): void;
   /** 解出了画面（之前的解码问题没了） */
@@ -62,6 +64,8 @@ export interface MediaView {
   addCanvas(stream: number, canvas: HTMLCanvasElement): void;
   /** 第 stream 路画面怎么显示：显示区域（设备像素；null = 1:1 显示）、画面增强的强度（见 enhance.ts） */
   setLayout(stream: number, area: Area | null, enhance: EnhanceLevel): void;
+  /** 第 stream 路画面上的一个像素，坐标为 0..1 */
+  samplePixel(stream: number, request: number, x: number, y: number): void;
   /** 会话关掉了 */
   dispose(): void;
 }
@@ -250,6 +254,9 @@ export class ConsoleLink {
       case "size":
         this.views.get(m.id)?.size(m.stream, m.w, m.h);
         return;
+      case "pixel":
+        this.views.get(m.id)?.pixel(m.request, m.color);
+        return;
       case "undecodable":
         this.views.get(m.id)?.undecodable(m.codec);
         return;
@@ -403,6 +410,7 @@ export class ConsoleLink {
         this.post({ t: "canvas", id, stream, canvas: offscreen }, [offscreen]);
       },
       setLayout: (stream, area, enhance) => this.post({ t: "layout", id, stream, area, enhance }),
+      samplePixel: (stream, request, x, y) => this.post({ t: "samplePixel", id, stream, request, x, y }),
       dispose: () => {
         this.views.delete(id);
         this.post({ t: "drop", id });

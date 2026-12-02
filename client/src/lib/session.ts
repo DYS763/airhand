@@ -166,7 +166,12 @@ export class RemoteSession {
   annotationAvailable: boolean | null = null;
   annotationDetail: string | null = null;
   private readonly diagnosticEvents: string[] = [];
-  private readonly annotations = new SessionAnnotations((op) => this.sendAnnotation(op));
+  private readonly annotations = new SessionAnnotations(
+    (op) => this.sendAnnotation(op),
+    (video, display, x, y) => this.pickAnnotationColor(video, display, x, y),
+  );
+  private nextAnnotationSample = 0;
+  private annotationSample: { request: number; stream: number; display: string; video: HTMLCanvasElement } | null = null;
 
   private recordDiagnostic(event: string, fields: Record<string, string | number | boolean | null>) {
     if (api.kind !== "desktop" || OS !== "win") return;
@@ -195,6 +200,8 @@ export class RemoteSession {
       this.annotationAvailable === true && this.state === "live";
   }
   get annotationTool() { return this.annotations.tool; }
+  get annotationColor() { return this.annotations.color; }
+  get annotationPickFailed() { return this.annotations.pickFailed; }
 
   private sendAnnotation(op: Annotation) {
     const sid = this.sid;
@@ -216,8 +223,40 @@ export class RemoteSession {
 
   setAnnotationTool(tool: AnnotationTool) {
     if (!this.canAnnotate) return;
-    this.annotations.setTool(this.annotationTool === tool ? null : tool);
+    this.annotationSample = null;
+    this.annotations.setTool(this.annotationTool === tool ? (tool === "pickColor" ? "pen" : null) : tool);
     this.emit();
+  }
+
+  setAnnotationColor(color: number) {
+    if (!this.canAnnotate) return;
+    this.annotationSample = null;
+    this.annotations.color = color;
+    this.annotations.setTool("pen");
+    this.emit();
+  }
+
+  private pickAnnotationColor(video: HTMLCanvasElement, display: string, x: number, y: number) {
+    if (!this.canAnnotate || this.annotationTool !== "pickColor") return;
+    const stream = this.canvases.indexOf(video);
+    const request = ++this.nextAnnotationSample;
+    this.annotationSample = { request, stream, display, video };
+    this.view.samplePixel(stream, request, x, y);
+  }
+
+  private onAnnotationPixel(request: number, color: number | null) {
+    const sample = this.annotationSample;
+    if (sample?.request !== request) return;
+    this.annotationSample = null;
+    if (!this.canAnnotate || this.annotationTool !== "pickColor"
+      || this.canvases[sample.stream] !== sample.video
+      || this.displays[this.shown[sample.stream]]?.name !== sample.display) return;
+    if (color !== null) {
+      this.setAnnotationColor(color);
+    } else {
+      this.annotations.pickFailed = true;
+      this.emit();
+    }
   }
 
   undoAnnotation() {
@@ -391,6 +430,7 @@ export class RemoteSession {
         this.layout();
       },
       cursor: (pkt) => this.onCursor(pkt),
+      pixel: (request, color) => this.onAnnotationPixel(request, color),
       undecodable: (codec) => this.onUndecodable(codec),
       recovered: () => {
         if (this.notice?.kind === "h264Undecodable") { this.notice = null; this.emit(); }

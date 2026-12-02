@@ -2,7 +2,7 @@ use std::ffi::c_void;
 use std::ptr::null_mut;
 use std::sync::OnceLock;
 
-use airhand_proto::session::{ANNOTATION_SCALE, DisplayInfo};
+use airhand_proto::session::{ANNOTATION_SCALE, DEFAULT_ANNOTATION_COLOR, DisplayInfo};
 use anyhow::{Context, Result, ensure};
 use tracing::info;
 use windows::Win32::Foundation::{
@@ -22,11 +22,12 @@ use windows::Win32::Graphics::GdiPlus::{
     GdipDisposeImage, GdipDrawLines, GdipDrawString, GdipFillEllipse, GdipFlush,
     GdipGetGenericFontFamilySansSerif, GdipGetImageGraphicsContext, GdipGraphicsClear,
     GdipMeasureString, GdipResetWorldTransform, GdipScaleWorldTransform, GdipSetPageUnit,
-    GdipSetPenEndCap, GdipSetPenLineJoin, GdipSetPenStartCap, GdipSetSmoothingMode,
-    GdipSetTextRenderingHint, GdiplusShutdown, GdiplusStartup, GdiplusStartupInput, GpBitmap,
-    GpFont, GpFontFamily, GpGraphics, GpPen, GpSolidFill, GpStringFormat, LineCapRound,
-    LineJoinRound, MatrixOrderPrepend, PointF, RectF, SmoothingModeAntiAlias, Status,
-    StringFormatFlagsNoClip, StringFormatFlagsNoWrap, TextRenderingHintAntiAlias, UnitPixel,
+    GdipSetPenColor, GdipSetPenEndCap, GdipSetPenLineJoin, GdipSetPenStartCap,
+    GdipSetSmoothingMode, GdipSetSolidFillColor, GdipSetTextRenderingHint, GdiplusShutdown,
+    GdiplusStartup, GdiplusStartupInput, GpBitmap, GpFont, GpFontFamily, GpGraphics, GpPen,
+    GpSolidFill, GpStringFormat, LineCapRound, LineJoinRound, MatrixOrderPrepend, PointF, RectF,
+    SmoothingModeAntiAlias, Status, StringFormatFlagsNoClip, StringFormatFlagsNoWrap,
+    TextRenderingHintAntiAlias, UnitPixel,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -34,7 +35,8 @@ use windows::core::{PCWSTR, w};
 
 use super::{Mark, Shape};
 
-const INK: u32 = 0xffff_df40;
+const OPAQUE: u32 = 0xff00_0000;
+const TEXT_INK: u32 = OPAQUE | DEFAULT_ANNOTATION_COLOR;
 const OUTLINE: u32 = 0xff15_1515;
 // GDI COLORREF is BGR, while the bitmap is RGB. Magenta is the same in both.
 const COLOR_KEY: u32 = 0x00ff_00ff;
@@ -436,6 +438,9 @@ impl Overlay {
                 for pixel in pixels {
                     if *pixel >> 24 < 128 {
                         *pixel = COLOR_KEY;
+                    } else if *pixel & !OPAQUE == COLOR_KEY {
+                        // A selected magenta stroke must remain visible through the color key.
+                        *pixel ^= 1;
                     }
                 }
                 self.window.update_color_key()
@@ -450,7 +455,7 @@ impl Overlay {
         }
         for mark in marks {
             match &mark.shape {
-                Shape::Pen(points) => self.drawing.stroke(points)?,
+                Shape::Pen { points, color } => self.drawing.stroke(points, *color)?,
                 Shape::Text(at, text) => self.drawing.text(*at, text)?,
             }
         }
@@ -467,6 +472,7 @@ struct Drawing {
     ink: Pen,
     border_brush: Brush,
     ink_brush: Brush,
+    text_brush: Brush,
     font: Font,
     format: Format,
     width: f32,
@@ -504,9 +510,10 @@ impl Drawing {
             Ok(Self {
                 graphics,
                 border: pen(OUTLINE, border_width)?,
-                ink: pen(INK, line_width)?,
+                ink: pen(TEXT_INK, line_width)?,
                 border_brush: Brush::new(|ptr| GdipCreateSolidFill(OUTLINE, ptr))?,
-                ink_brush: Brush::new(|ptr| GdipCreateSolidFill(INK, ptr))?,
+                ink_brush: Brush::new(|ptr| GdipCreateSolidFill(TEXT_INK, ptr))?,
+                text_brush: Brush::new(|ptr| GdipCreateSolidFill(TEXT_INK, ptr))?,
                 font: Font::new(|ptr| {
                     GdipCreateFont(family.0, font_size, FontStyleBold.0, UnitPixel, ptr)
                 })?,
@@ -533,10 +540,11 @@ impl Drawing {
         }
     }
 
-    fn stroke(&self, points: &[[u16; 2]]) -> Result<()> {
+    fn stroke(&self, points: &[[u16; 2]], color: u32) -> Result<()> {
         let points: Vec<_> = points.iter().map(|&p| self.point(p)).collect();
         unsafe {
             if let [p] = points.as_slice() {
+                check(GdipSetSolidFillColor(self.ink_brush.0, OPAQUE | color))?;
                 for (brush, width) in [
                     (&self.border_brush, self.border_width),
                     (&self.ink_brush, self.line_width),
@@ -551,6 +559,7 @@ impl Drawing {
                     ))?;
                 }
             } else {
+                check(GdipSetPenColor(self.ink.0, OPAQUE | color))?;
                 for pen in [&self.border, &self.ink] {
                     check(GdipDrawLines(
                         self.graphics.0,
@@ -624,7 +633,7 @@ impl Drawing {
             for (dx, dy) in [(0.0, -inset), (-inset, 0.0), (inset, 0.0), (0.0, inset)] {
                 draw(dx, dy, &self.border_brush)?;
             }
-            draw(0.0, 0.0, &self.ink_brush)?;
+            draw(0.0, 0.0, &self.text_brush)?;
             check(GdipResetWorldTransform(graphics))?;
         }
         Ok(())
@@ -653,7 +662,10 @@ mod tests {
             .render(&[
                 Mark {
                     id: 1,
-                    shape: Shape::Pen(vec![[1000, 3000], [9000, 3000]]),
+                    shape: Shape::Pen {
+                        points: vec![[1000, 3000], [9000, 3000]],
+                        color: 0x123456,
+                    },
                 },
                 Mark {
                     id: 2,
@@ -664,8 +676,8 @@ mod tests {
         let pixels =
             unsafe { std::slice::from_raw_parts(overlay.bitmap.bits.cast::<u32>(), 320 * 180) };
         assert_eq!(pixels[0], 0);
-        assert_eq!(pixels[54 * 320 + 160], INK);
-        assert!(pixels[108 * 320..].contains(&INK));
+        assert_eq!(pixels[54 * 320 + 160], OPAQUE | 0x123456);
+        assert!(pixels[108 * 320..].contains(&TEXT_INK));
         // Present a fully transparent bitmap to validate Win32 without painting the desktop.
         overlay.paint(&display, &[]).unwrap();
     }
@@ -723,7 +735,7 @@ mod tests {
                 let bytes = &frame.pixels().unwrap()[offset..offset + 3];
                 [bytes[0], bytes[1], bytes[2]]
             };
-            let ink = [0x40, 0xdf, 0xff];
+            let ink = [0xfe, 0, 0xff];
             let color_key = [0xff, 0, 0xff];
             let before = next_frame();
             let background = sample(&before, top_left);
@@ -735,7 +747,10 @@ mod tests {
             unsafe { SetWindowDisplayAffinity(overlay.window.0, WDA_NONE) }.unwrap();
             let marks = [Mark {
                 id: 1,
-                shape: Shape::Pen(vec![[1000, 5000], [9000, 5000]]),
+                shape: Shape::Pen {
+                    points: vec![[1000, 5000], [9000, 5000]],
+                    color: COLOR_KEY,
+                },
             }];
             overlay.paint(&display, &marks).unwrap();
             let mut await_stroke = |visible| {

@@ -744,6 +744,7 @@ pub enum ControllerMsg {
 }
 
 pub const ANNOTATION_SCALE: u16 = 10_000;
+pub const DEFAULT_ANNOTATION_COLOR: u32 = 0xffdf40;
 pub const MAX_ANNOTATION_POINTS: usize = 2048;
 pub const MAX_ANNOTATIONS_PER_DISPLAY: usize = 64;
 
@@ -758,6 +759,10 @@ pub enum Annotation {
         id: u32,
         #[n(2)]
         points: Vec<[u16; 2]>,
+        /// 24 位 RGB。旧版笔迹省略此字段，使用默认的黄色。
+        #[n(3)]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        color: Option<u32>,
     },
     #[n(1)]
     Text {
@@ -800,8 +805,13 @@ impl Annotation {
             return false;
         }
         match self {
-            Self::Pen { id, points, .. } => {
-                *id != 0 && (1..=64).contains(&points.len()) && points.iter().all(valid_point)
+            Self::Pen {
+                id, points, color, ..
+            } => {
+                *id != 0
+                    && (1..=64).contains(&points.len())
+                    && points.iter().all(valid_point)
+                    && color.is_none_or(|rgb| rgb <= 0xff_ffff)
             }
             Self::Text { id, at, text, .. } => {
                 *id != 0
@@ -814,6 +824,48 @@ impl Annotation {
             Self::Clear => true,
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn annotation_pen_color_is_compatible_with_older_peers() {
+    #[derive(Encode, Decode, Debug, PartialEq, Eq)]
+    enum OldAnnotation {
+        #[n(0)]
+        Pen {
+            #[n(0)]
+            display: String,
+            #[n(1)]
+            id: u32,
+            #[n(2)]
+            points: Vec<[u16; 2]>,
+        },
+    }
+
+    let old = OldAnnotation::Pen {
+        display: "DISPLAY1".into(),
+        id: 1,
+        points: vec![[0, 0]],
+    };
+    let bytes = minicbor::to_vec(&old).unwrap();
+    assert!(matches!(
+        minicbor::decode::<Annotation>(&bytes).unwrap(),
+        Annotation::Pen { color: None, .. }
+    ));
+    let mut current = Annotation::Pen {
+        display: "DISPLAY1".into(),
+        id: 1,
+        points: vec![[0, 0]],
+        color: Some(0),
+    };
+    assert!(current.valid());
+    let bytes = minicbor::to_vec(&current).unwrap();
+    assert_eq!(minicbor::decode::<OldAnnotation>(&bytes).unwrap(), old);
+    assert_eq!(minicbor::decode::<Annotation>(&bytes).unwrap(), current);
+    if let Annotation::Pen { color, .. } = &mut current {
+        *color = Some(0x0100_0000);
+    }
+    assert!(!current.valid());
 }
 
 impl ControllerMsg {

@@ -15,6 +15,8 @@ const BOTTOM_MARGIN = 12;
 export function Popover({ className, onClose, children }: { className: string; onClose: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
+    const win = ref.current?.ownerDocument.defaultView;
+    if (!win) return;
     const close = (e: PointerEvent) => {
       const anchor = ref.current?.parentElement;
       if (anchor && !anchor.contains(e.target as Node)) onClose();
@@ -23,27 +25,28 @@ export function Popover({ className, onClose, children }: { className: string; o
       if (e.key === "Escape") onClose();
     };
     // 推迟到下一轮再开始监听：打开弹出层的那次点击不算"点击外面"
-    const timer = window.setTimeout(() => window.addEventListener("pointerdown", close), 0);
-    window.addEventListener("keydown", esc);
+    const timer = win.setTimeout(() => win.addEventListener("pointerdown", close), 0);
+    win.addEventListener("keydown", esc);
     return () => {
-      clearTimeout(timer);
-      window.removeEventListener("pointerdown", close);
-      window.removeEventListener("keydown", esc);
+      win.clearTimeout(timer);
+      win.removeEventListener("pointerdown", close);
+      win.removeEventListener("keydown", esc);
     };
   }, [onClose]);
   useLayoutEffect(() => {
     const el = ref.current;
     const anchor = el?.parentElement;
-    if (!el || !anchor) return;
+    const win = el?.ownerDocument.defaultView;
+    if (!el || !anchor || !win) return;
     const fit = () => {
       // offsetTop 是相对 .menu-anchor 的布局位置，不受弹出动画（translateY）影响；
       // 锚点用 getBoundingClientRect：全屏时悬浮工具栏是用 transform 放下来的
       const top = anchor.getBoundingClientRect().top + el.offsetTop;
-      el.style.setProperty("--pop-max-h", `${Math.max(160, window.innerHeight - top - BOTTOM_MARGIN)}px`);
+      el.style.setProperty("--pop-max-h", `${Math.max(160, win.innerHeight - top - BOTTOM_MARGIN)}px`);
     };
     fit();
-    window.addEventListener("resize", fit);
-    return () => window.removeEventListener("resize", fit);
+    win.addEventListener("resize", fit);
+    return () => win.removeEventListener("resize", fit);
   }, []);
   return (
     // 标签栏整个是窗口的拖动区域：弹出层里的空白处不能拖动窗口

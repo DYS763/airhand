@@ -5,15 +5,20 @@ const SCALE = 10_000;
 const MAX_MARKS = 64;
 const MAX_POINTS = 2048;
 const MAX_TEXT = 200;
+const DEFAULT_COLOR = 0xffdf40;
 
-export type AnnotationTool = "pen" | "text";
+export type AnnotationTool = "pen" | "text" | "pickColor";
 export type Point = [x: number, y: number];
-type Mark = { id: number; points: Point[] } | { id: number; at: Point; text: string };
+type Mark = { id: number; points: Point[]; color: number } | { id: number; at: Point; text: string };
 export type Annotation =
-  | { type: "pen"; display: string; id: number; points: Point[] }
+  | { type: "pen"; display: string; id: number; points: Point[]; color?: number }
   | { type: "text"; display: string; id: number; at: Point; text: string }
   | { type: "undo"; display: string; id: number }
   | { type: "clear" };
+
+export function annotationColorHex(color: number): string {
+  return `#${color.toString(16).padStart(6, "0")}`;
+}
 
 export function annotationPoint(rect: Pick<DOMRect, "left" | "top" | "width" | "height">, x: number, y: number): Point {
   const coordinate = (delta: number, size: number) => Math.round(SCALE * Math.max(0, Math.min(1, delta / Math.max(1, size))));
@@ -22,14 +27,20 @@ export function annotationPoint(rect: Pick<DOMRect, "left" | "top" | "width" | "
 
 export class SessionAnnotations {
   tool: AnnotationTool | null = null;
+  color = DEFAULT_COLOR;
+  pickFailed = false;
   private nextId = 0;
   private readonly marks = new Map<string, Mark[]>();
   private readonly layers = new Map<HTMLCanvasElement, AnnotationLayer>();
 
-  constructor(private readonly send: (op: Annotation) => void) {}
+  constructor(
+    private readonly send: (op: Annotation) => void,
+    readonly pickColor: (video: HTMLCanvasElement, display: string, x: number, y: number) => void,
+  ) {}
 
   setTool(tool: AnnotationTool | null) {
     this.tool = tool;
+    this.pickFailed = false;
     for (const layer of this.layers.values()) layer.setTool(tool);
   }
 
@@ -54,6 +65,7 @@ export class SessionAnnotations {
 
   reset() {
     this.tool = null;
+    this.pickFailed = false;
     this.marks.clear();
     for (const video of this.layers.keys()) this.remove(video);
   }
@@ -79,7 +91,9 @@ export class SessionAnnotations {
       } else {
         const existing = marks.find((m) => m.id === op.id);
         if (!existing) {
-          const mark = op.type === "pen" ? { id: op.id, points: [...op.points] } : { id: op.id, at: op.at, text: op.text };
+          const mark = op.type === "pen"
+            ? { id: op.id, points: [...op.points], color: op.color ?? DEFAULT_COLOR }
+            : { id: op.id, at: op.at, text: op.text };
           marks.push(mark);
           if (marks.length > MAX_MARKS) marks.shift();
           this.marks.set(op.display, marks);
@@ -115,9 +129,13 @@ class AnnotationLayer {
   private tool: AnnotationTool | null = null;
   private editor: HTMLFormElement | null = null;
   private frame: number | null = null;
-  private stroke: { pointer: number; id: number; count: number; points: Point[]; timer: number | null } | null = null;
+  private stroke: { pointer: number; id: number; color: number; count: number; points: Point[]; timer: number | null } | null = null;
 
-  constructor(private readonly video: HTMLCanvasElement, readonly display: string, private readonly marks: SessionAnnotations) {
+  constructor(
+    private readonly video: HTMLCanvasElement,
+    readonly display: string,
+    private readonly marks: SessionAnnotations,
+  ) {
     const doc = video.ownerDocument;
     this.win = doc.defaultView!;
     this.box = doc.createElement("div");
@@ -169,6 +187,13 @@ class AnnotationLayer {
   private down(e: PointerEvent) {
     if (e.button !== 0 || !e.isPrimary || !this.tool) return;
     e.preventDefault();
+    if (this.tool === "pickColor") {
+      const { left, top, width, height } = this.canvas.getBoundingClientRect();
+      if (width && height) {
+        this.marks.pickColor(this.video, this.display, (e.clientX - left) / width, (e.clientY - top) / height);
+      }
+      return;
+    }
     const at = this.point(e);
     if (this.tool === "text") {
       this.edit(at);
@@ -177,8 +202,9 @@ class AnnotationLayer {
     this.finish();
     this.canvas.setPointerCapture(e.pointerId);
     const id = this.marks.allocate();
-    this.stroke = { pointer: e.pointerId, id, count: 1, points: [], timer: null };
-    this.marks.apply({ type: "pen", display: this.display, id, points: [at] });
+    const color = this.marks.color;
+    this.stroke = { pointer: e.pointerId, id, color, count: 1, points: [], timer: null };
+    this.marks.apply({ type: "pen", display: this.display, id, color, points: [at] });
   }
 
   private move(e: PointerEvent) {
@@ -197,7 +223,7 @@ class AnnotationLayer {
     if (stroke.timer !== null) this.win.clearTimeout(stroke.timer);
     stroke.timer = null;
     const points = stroke.points.splice(0);
-    if (points.length) this.marks.apply({ type: "pen", display: this.display, id: stroke.id, points });
+    if (points.length) this.marks.apply({ type: "pen", display: this.display, id: stroke.id, color: stroke.color, points });
   }
 
   finish() {
@@ -281,7 +307,7 @@ class AnnotationLayer {
         ctx.strokeStyle = "#151515";
         ctx.lineWidth = Math.max(3, 8 * unit);
         ctx.stroke();
-        ctx.strokeStyle = "#ffdf40";
+        ctx.strokeStyle = annotationColorHex(mark.color);
         ctx.lineWidth = Math.max(2, 5 * unit);
         ctx.stroke();
       } else {

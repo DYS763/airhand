@@ -230,6 +230,7 @@ async fn e2e_windows_view_only_annotations() {
             display: name.clone(),
             id: 1,
             points: vec![[1500, 2000], [2000, 2100]],
+            color: Some(0x4dabf7),
         },
         Annotation::Text {
             display: name.clone(),

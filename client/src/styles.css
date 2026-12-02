@@ -1999,6 +1999,70 @@ kbd {
   align-items: center;
   gap: 2px;
 }
+.annotation-color-button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.annotation-swatch {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  border: 1px solid var(--text-2);
+  border-radius: 5px;
+}
+.annotation-colors {
+  width: 224px;
+  padding: 10px;
+  display: grid;
+  gap: 10px;
+}
+.annotation-presets {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+}
+.annotation-presets .annotation-swatch {
+  width: 100%;
+  height: 28px;
+  cursor: pointer;
+}
+.annotation-presets [aria-pressed="true"] {
+  outline: 2px solid var(--text);
+  outline-offset: 1px;
+}
+.annotation-colors :is(button, input):focus-visible,
+.annotation-color-button:focus-visible {
+  outline: 2px solid var(--brand-1);
+  outline-offset: 2px;
+}
+.annotation-custom-color {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 2px;
+}
+.annotation-custom-color input {
+  width: 40px;
+  height: 28px;
+  cursor: pointer;
+}
+.annotation-pick-button {
+  background: var(--well);
+}
+.annotation-pick-hint {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  width: max-content;
+  max-width: min(240px, 80vw);
+  padding: 6px 10px;
+  border: 1px solid var(--edge-2);
+  border-radius: 8px;
+  background: var(--pop);
+  font-size: 12px;
+  pointer-events: none;
+}
 .annotation-layer {
   position: absolute;
   pointer-events: none;
@@ -2009,7 +2073,7 @@ kbd {
   width: 100%;
   height: 100%;
 }
-.annotation-layer > canvas[data-tool="pen"] {
+.annotation-layer > canvas:is([data-tool="pen"], [data-tool="pickColor"]) {
   pointer-events: auto;
   cursor: crosshair;
 }
@@ -2217,7 +2281,7 @@ kbd {
   z-index: 6;
 }
 .session-view.immersive .toolbar.revealed,
-.session-view.immersive:has(.popover) .toolbar {
+.session-view.immersive:has(.popover, .annotation-pick-hint) .toolbar {
   transform: translate(-50%, 0);
 }
 
@@ -2299,7 +2363,7 @@ kbd {
   transform: translate(-50%, calc(-100% - 16px));
   transition: transform 0.2s ease;
 }
-.popout.immersive .popout-bar.revealed {
+.popout.immersive .popout-bar:is(.revealed, :has(.popover, .annotation-pick-hint)) {
   transform: translate(-50%, 0);
 }
 

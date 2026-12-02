@@ -34,6 +34,7 @@ export type ToWorker =
   | { t: "drop"; id: number }
   /** 第 stream 路画面怎么显示：显示区域（设备像素；null = 1:1 显示）、画面增强的强度（见 enhance.ts） */
   | { t: "layout"; id: number; stream: number; area: Area | null; enhance: EnhanceLevel }
+  | { t: "samplePixel"; id: number; stream: number; request: number; x: number; y: number }
   /** 通道 ch（connect 时选的）的媒体包交给画面 id：这个画面之前的通道作废，解码器、缓冲从头开始 */
   | { t: "bind"; ch: number; id: number }
   /** ch 的会话 ID（connect 的回复）：现在可以确认画面了 */
@@ -61,6 +62,7 @@ export type FromWorker =
   | { t: "cursor"; id: number; pkt: Uint8Array }
   /** 第 stream 路画面的大小变了 */
   | { t: "size"; id: number; stream: number; w: number; h: number }
+  | { t: "pixel"; id: number; request: number; color: number | null }
   | { t: "undecodable"; id: number; codec: Codec }
   | { t: "recovered"; id: number }
   /** 约每秒一次：平均解码耗时（最慢的一路）、音画同步 */
@@ -377,6 +379,11 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
     case "layout":
       view.screens.get(m.stream)?.video.setLayout(m.area, m.enhance);
       return;
+    case "samplePixel": {
+      const color = view.screens.get(m.stream)?.video.samplePixel(m.x, m.y) ?? null;
+      post({ t: "pixel", id: m.id, request: m.request, color });
+      return;
+    }
   }
 };
 

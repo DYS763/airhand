@@ -808,6 +808,7 @@ mod tests {
             display: "DISPLAY2".into(),
             id: 1,
             points: vec![[0, ANNOTATION_SCALE]],
+            color: Some(0x4dabf7),
         };
         let bounds = Some([-1920, 0, 1920, 1080]);
         let wire = ControllerMsg::Annotation {
@@ -831,6 +832,7 @@ mod tests {
             display: "DISPLAY2".into(),
             id: 1,
             points: vec![[ANNOTATION_SCALE + 1, 0]],
+            color: None,
         };
         assert_eq!(
             request(ControllerMsg::Annotation {

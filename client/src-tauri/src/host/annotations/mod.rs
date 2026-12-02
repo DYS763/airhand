@@ -9,7 +9,8 @@ use std::sync::{
 use std::time::Duration;
 
 use airhand_proto::session::{
-    Annotation, DisplayInfo, MAX_ANNOTATION_POINTS, MAX_ANNOTATIONS_PER_DISPLAY,
+    Annotation, DEFAULT_ANNOTATION_COLOR, DisplayInfo, MAX_ANNOTATION_POINTS,
+    MAX_ANNOTATIONS_PER_DISPLAY,
 };
 use anyhow::{Context, Result, ensure};
 use tokio::sync::watch;
@@ -96,7 +97,7 @@ pub(super) fn bounds(display: &DisplayInfo) -> [i32; 4] {
 }
 
 enum Shape {
-    Pen(Vec<[u16; 2]>),
+    Pen { points: Vec<[u16; 2]>, color: u32 },
     Text([u16; 2], String),
 }
 
@@ -115,9 +116,14 @@ impl Marks {
                 self.0.retain(|m| m.id != id);
                 return;
             }
-            Annotation::Pen { id, points, .. } => Mark {
+            Annotation::Pen {
+                id, points, color, ..
+            } => Mark {
                 id,
-                shape: Shape::Pen(points),
+                shape: Shape::Pen {
+                    points,
+                    color: color.unwrap_or(DEFAULT_ANNOTATION_COLOR),
+                },
             },
             Annotation::Text { id, at, text, .. } => Mark {
                 id,
@@ -126,10 +132,12 @@ impl Marks {
             Annotation::Clear => return,
         };
         if let Some(existing) = self.0.iter_mut().find(|m| m.id == mark.id) {
-            if let (Shape::Pen(old), Shape::Pen(new)) = (&mut existing.shape, mark.shape) {
-                old.extend(
+            if let (Shape::Pen { points, .. }, Shape::Pen { points: new, .. }) =
+                (&mut existing.shape, mark.shape)
+            {
+                points.extend(
                     new.into_iter()
-                        .take(MAX_ANNOTATION_POINTS.saturating_sub(old.len())),
+                        .take(MAX_ANNOTATION_POINTS.saturating_sub(points.len())),
                 );
             }
             return;
@@ -260,22 +268,32 @@ mod tests {
     #[test]
     fn batches_append_to_the_same_stroke_and_undo_removes_it() {
         let mut marks = Marks::default();
-        let pen = |points| Annotation::Pen {
+        let pen = |color| Annotation::Pen {
             display: "DISPLAY2".into(),
             id: 7,
-            points,
+            points: vec![[1, 2]; 64],
+            color,
         };
+        marks.apply(pen(Some(0x123456)));
         for _ in 0..40 {
-            marks.apply(pen(vec![[1, 2]; 64]));
+            marks.apply(pen(Some(0xabcdef)));
         }
         assert_eq!(marks.0.len(), 1);
         assert!(
-            matches!(&marks.0[0].shape, Shape::Pen(points) if points.len() == MAX_ANNOTATION_POINTS)
+            matches!(&marks.0[0].shape, Shape::Pen { points, color: 0x123456 } if points.len() == MAX_ANNOTATION_POINTS)
         );
         marks.apply(Annotation::Undo {
             display: "DISPLAY2".into(),
             id: 7,
         });
         assert!(marks.0.is_empty());
+        marks.apply(pen(None));
+        assert!(matches!(
+            marks.0[0].shape,
+            Shape::Pen {
+                color: DEFAULT_ANNOTATION_COLOR,
+                ..
+            }
+        ));
     }
 }
