@@ -1096,7 +1096,7 @@ mod tests {
 
         let display = crate::host::capture::displays().into_iter().next().unwrap();
         let mut overlay = Annotations::start().await.unwrap();
-        assert!(overlay.available());
+        overlay.status().unwrap();
         assert!(overlay.apply(
             Some(display.clone()),
             Annotation::Pen {

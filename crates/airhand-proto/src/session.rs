@@ -240,7 +240,41 @@ pub enum HostMsg {
     AnnotationReady {
         #[n(0)]
         available: bool,
+        /// 被控端的批注覆盖层为什么不可用。旧版本不会发送这个字段。
+        #[n(1)]
+        detail: Option<String>,
     },
+}
+
+#[cfg(test)]
+#[test]
+fn annotation_status_is_compatible_with_older_peers() {
+    #[derive(Encode, Decode)]
+    enum OldHostMsg {
+        #[n(16)]
+        AnnotationReady {
+            #[n(0)]
+            available: bool,
+        },
+    }
+
+    let old = minicbor::to_vec(OldHostMsg::AnnotationReady { available: true }).unwrap();
+    assert!(matches!(
+        minicbor::decode::<HostMsg>(&old).unwrap(),
+        HostMsg::AnnotationReady {
+            available: true,
+            detail: None
+        }
+    ));
+    let current = HostMsg::AnnotationReady {
+        available: false,
+        detail: Some("OpenInputDesktop failed".into()),
+    };
+    let bytes = minicbor::to_vec(current).unwrap();
+    assert!(matches!(
+        minicbor::decode::<OldHostMsg>(&bytes).unwrap(),
+        OldHostMsg::AnnotationReady { available: false }
+    ));
 }
 
 open_enum! {

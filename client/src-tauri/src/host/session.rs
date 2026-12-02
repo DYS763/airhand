@@ -306,7 +306,7 @@ enum Tick {
     MicCheck,
     /// 防窥模式的状态变了
     Privacy,
-    AnnotationAvailability(Option<bool>),
+    AnnotationAvailability(Option<Result<(), String>>),
     /// 该看看是不是走 Wi-Fi、AWDL 开着了（macOS）
     Awdl,
 }
@@ -364,30 +364,40 @@ impl Desktop {
         }
     }
 
-    /// 告诉控制端防窥模式现在怎么样（和上次说的一样就不说了；这个平台没有防窥模式就不说）
     #[cfg(windows)]
     async fn start_annotations(&mut self) -> Result<()> {
-        self.annotations = match Annotations::start().await {
-            Ok(annotations) => Some(annotations),
+        let status = match Annotations::start().await {
+            Ok(mut annotations) => {
+                let status = annotations.status();
+                self.annotations = Some(annotations);
+                status
+            }
             Err(err) => {
-                warn!(%err, "could not start Windows annotation overlay");
-                None
+                let detail = format!("{err:#}");
+                warn!(%detail, "could not start Windows annotation overlay");
+                Err(detail)
             }
         };
+        self.send_annotation_status(status)
+    }
+
+    #[cfg(windows)]
+    fn send_annotation_status(&self, status: annotations::Status) -> Result<()> {
         self.out.send(&HostMsg::AnnotationReady {
-            available: self
-                .annotations
-                .as_mut()
-                .is_some_and(Annotations::available),
+            available: status.is_ok(),
+            detail: status.err(),
         })?;
         Ok(())
     }
 
     #[cfg(windows)]
-    fn stop_annotations(&mut self) -> Result<()> {
-        if self.annotations.take().is_some() {
-            self.out
-                .send(&HostMsg::AnnotationReady { available: false })?;
+    fn stop_annotations(&mut self, detail: Option<String>) -> Result<()> {
+        if let Some(mut overlay) = self.annotations.take() {
+            let detail = detail.map(|fallback| overlay.status().err().unwrap_or(fallback));
+            self.out.send(&HostMsg::AnnotationReady {
+                available: false,
+                detail,
+            })?;
         }
         Ok(())
     }
@@ -711,7 +721,9 @@ impl Platform for Desktop {
                         None
                     };
                     if !overlay.apply(display, op) {
-                        self.stop_annotations()?;
+                        self.stop_annotations(Some(
+                            "could not queue an annotation on Windows".into(),
+                        ))?;
                     }
                 }
                 #[cfg(not(windows))]
@@ -744,7 +756,7 @@ impl Platform for Desktop {
                 if enabled && self.annotations.is_none() {
                     self.start_annotations().await?;
                 } else if !enabled {
-                    self.stop_annotations()?;
+                    self.stop_annotations(None)?;
                 }
             }
             // 晚到太久的输入已经换成了"释放所有按键"。交给注入线程就返回：在这里等它注入完的话，
@@ -896,7 +908,9 @@ impl Platform for Desktop {
                     if let Some(overlay) = &self.annotations
                         && !overlay.reconcile(now.clone())
                     {
-                        self.stop_annotations()?;
+                        self.stop_annotations(Some(
+                            "could not update annotation display layout".into(),
+                        ))?;
                     }
                     self.displays = now;
                     // 序号没变的那几路接着编：采集线程自己会重新打开（旋转、改分辨率……）
@@ -910,8 +924,16 @@ impl Platform for Desktop {
             Tick::AnnotationAvailability(status) => {
                 #[cfg(windows)]
                 match status {
-                    Some(available) => self.out.send(&HostMsg::AnnotationReady { available })?,
-                    None => self.stop_annotations()?,
+                    Some(status) => self.send_annotation_status(status)?,
+                    None => {
+                        if let Some(mut overlay) = self.annotations.take()
+                            && overlay.status().is_ok()
+                        {
+                            self.send_annotation_status(Err(
+                                "annotation overlay thread stopped".into()
+                            ))?;
+                        }
+                    }
                 }
                 #[cfg(not(windows))]
                 let _ = status;

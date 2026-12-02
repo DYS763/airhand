@@ -205,10 +205,10 @@ async fn e2e_windows_view_only_annotations() {
                 }
             }
             loop {
-                if let FromHost::Control(HostMsg::AnnotationReady { available }) =
+                if let FromHost::Control(HostMsg::AnnotationReady { available, detail }) =
                     recv.recv().await.unwrap()
                 {
-                    assert_eq!(available, watching);
+                    assert_eq!(available, watching, "{detail:?}");
                     break;
                 }
             }

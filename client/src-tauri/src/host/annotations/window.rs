@@ -86,10 +86,11 @@ impl Window {
             SetWindowDisplayAffinity(window.0, WDA_EXCLUDEFROMCAPTURE)
                 .context("excluding annotations from desktop capture")?;
             let mut affinity = 0;
-            GetWindowDisplayAffinity(window.0, &mut affinity)?;
+            GetWindowDisplayAffinity(window.0, &mut affinity)
+                .context("GetWindowDisplayAffinity")?;
             ensure!(
                 affinity == WDA_EXCLUDEFROMCAPTURE.0,
-                "desktop capture exclusion unavailable"
+                "GetWindowDisplayAffinity returned {affinity:#x}, expected WDA_EXCLUDEFROMCAPTURE"
             );
             Ok(window)
         }

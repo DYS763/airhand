@@ -12,7 +12,7 @@ use airhand_proto::session::{
     Annotation, DisplayInfo, MAX_ANNOTATION_POINTS, MAX_ANNOTATIONS_PER_DISPLAY,
 };
 use anyhow::{Context, Result, ensure};
-use tokio::sync::{oneshot, watch};
+use tokio::sync::watch;
 use tracing::warn;
 
 use self::window::{GdiPlus, Overlay, Window};
@@ -28,25 +28,30 @@ enum Message {
 pub(super) struct Annotations {
     tx: SyncSender<Message>,
     stop: Arc<AtomicBool>,
-    availability: watch::Receiver<bool>,
+    availability: watch::Receiver<Option<Status>>,
 }
+
+pub(super) type Status = Result<(), String>;
 
 impl Annotations {
     pub async fn start() -> Result<Self> {
-        let (ready_tx, ready) = oneshot::channel();
-        let (availability_tx, availability) = watch::channel(false);
+        let (availability_tx, mut availability) = watch::channel(None);
         let (tx, rx) = mpsc::sync_channel(64);
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = Arc::clone(&stop);
         std::thread::Builder::new()
             .name("airhand-annotations".into())
             .spawn(move || {
-                if let Err(err) = super::dpi_aware(|| run(&rx, &stopped, ready_tx, availability_tx))
-                {
-                    warn!(%err, "Windows annotation overlay stopped");
+                if let Err(err) = super::dpi_aware(|| run(&rx, &stopped, &availability_tx)) {
+                    let detail = format!("{err:#}");
+                    warn!(%detail, "Windows annotation overlay stopped");
+                    availability_tx.send_replace(Some(Err(detail)));
                 }
             })?;
-        ready.await.context("starting the annotation overlay")?;
+        availability
+            .wait_for(Option::is_some)
+            .await
+            .context("starting the annotation overlay")?;
         Ok(Self {
             tx,
             stop,
@@ -62,13 +67,16 @@ impl Annotations {
         self.tx.try_send(Message::Displays(displays)).is_ok()
     }
 
-    pub fn available(&mut self) -> bool {
-        *self.availability.borrow_and_update()
+    pub fn status(&mut self) -> Status {
+        self.availability
+            .borrow_and_update()
+            .clone()
+            .expect("initial annotation status has been published")
     }
 
-    pub async fn changed(&mut self) -> Option<bool> {
+    pub async fn changed(&mut self) -> Option<Status> {
         self.availability.changed().await.ok()?;
-        Some(self.available())
+        Some(self.status())
     }
 }
 
@@ -143,21 +151,16 @@ struct Layer {
 fn run(
     rx: &Receiver<Message>,
     stop: &AtomicBool,
-    ready: oneshot::Sender<()>,
-    availability: watch::Sender<bool>,
+    availability: &watch::Sender<Option<Status>>,
 ) -> Result<()> {
     use windows_version::OsVersion;
+    let version = OsVersion::current();
     ensure!(
-        OsVersion::current() >= OsVersion::new(10, 0, 0, 19041),
-        "Windows 10 version 2004 is required for desktop capture exclusion"
+        version >= OsVersion::new(10, 0, 0, 19041),
+        "Windows build {} is below 19041 (Windows 10 version 2004)",
+        version.build,
     );
-    let _graphics = GdiPlus::new()?;
-    // 窗口能被排除在采集之外才公布支持。旧系统可能只支持用黑块替代窗口。
-    drop(Window::new()?);
-    availability.send_replace(super::desktop::annotations_can_paint());
-    if ready.send(()).is_err() {
-        return Ok(());
-    }
+    let mut graphics = None;
     let mut layers: Vec<Layer> = Vec::new();
     while !stop.load(Ordering::Relaxed) {
         Window::pump_messages();
@@ -166,11 +169,23 @@ fn run(
             Err(RecvTimeoutError::Disconnected) => break,
             Ok(message) => Some(message),
         };
-        let available = super::desktop::annotations_can_paint();
+        let status = super::desktop::annotations_desktop().map_err(|err| format!("{err:#}"));
+        let available = status.is_ok();
+        if available && graphics.is_none() {
+            let gdi = GdiPlus::new().context("GdiplusStartup")?;
+            // 确认进入普通桌面后再探测采集排除，避免锁屏时窗口初始化失败。
+            drop(Window::new()?);
+            graphics = Some(gdi);
+        }
         availability.send_if_modified(|old| {
-            let changed = *old != available;
-            *old = available;
-            changed
+            if old.as_ref() == Some(&status) {
+                return false;
+            }
+            if let Err(detail) = &status {
+                warn!(%detail, "Windows annotation overlay paused");
+            }
+            *old = Some(status);
+            true
         });
         let messages = first.into_iter().chain(rx.try_iter().take(63));
         if !available {
@@ -179,14 +194,17 @@ fn run(
             continue;
         }
         for message in messages {
-            apply(&mut layers, message)?;
+            apply(&mut layers, message).context("preparing the annotation overlay")?;
         }
         layers.retain(|layer| !layer.marks.0.is_empty());
         for layer in layers.iter_mut().filter(|l| l.dirty) {
             if stop.load(Ordering::Relaxed) {
                 return Ok(());
             }
-            layer.overlay.paint(&layer.display, &layer.marks.0)?;
+            layer
+                .overlay
+                .paint(&layer.display, &layer.marks.0)
+                .context("drawing annotations")?;
             layer.dirty = false;
         }
     }

@@ -11,6 +11,7 @@
 
 use std::cell::Cell;
 
+use anyhow::{Context, Result, ensure};
 use tracing::debug;
 use windows::Win32::Foundation::{GENERIC_ALL, HANDLE};
 use windows::Win32::System::StationsAndDesktops::{
@@ -25,7 +26,7 @@ thread_local! {
     static ATTACHED: Cell<Option<HDESK>> = const { Cell::new(None) };
 }
 
-fn name(desk: HDESK) -> Option<String> {
+fn name(desk: HDESK) -> windows::core::Result<String> {
     let mut buf = [0u16; 128];
     let mut needed = 0u32;
     unsafe {
@@ -35,11 +36,10 @@ fn name(desk: HDESK) -> Option<String> {
             Some(buf.as_mut_ptr().cast()),
             (buf.len() * 2) as u32,
             Some(&mut needed),
-        )
-        .ok()?;
+        )?;
     }
     let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-    Some(String::from_utf16_lossy(&buf[..len]))
+    Ok(String::from_utf16_lossy(&buf[..len]))
 }
 
 /// 当前线程是不是已经在输入桌面上（打不开输入桌面时当作在：换不过去，也就不用换）。
@@ -53,24 +53,33 @@ pub fn on_input_desktop() -> bool {
         ) else {
             return true;
         };
-        let target = name(input);
+        let target = name(input).ok();
         let _ = CloseDesktop(input);
-        let current = GetThreadDesktop(GetCurrentThreadId()).ok().and_then(name);
+        let current = GetThreadDesktop(GetCurrentThreadId()).and_then(name).ok();
         target.is_none() || current == target
     }
 }
 
 /// 批注线程只在它所属的普通桌面上画。打不开输入桌面时，此处也暂停批注。
-pub(super) fn annotations_can_paint() -> bool {
+pub(super) fn annotations_desktop() -> Result<()> {
     unsafe {
-        let Ok(input) = OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_READOBJECTS)
-        else {
-            return false;
-        };
+        let input = OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_READOBJECTS)
+            .context("OpenInputDesktop")?;
         let target = name(input);
         let _ = CloseDesktop(input);
-        let current = GetThreadDesktop(GetCurrentThreadId()).ok().and_then(name);
-        target.is_some_and(|name| name.eq_ignore_ascii_case("Default") && Some(name) == current)
+        let target = target.context("reading the active desktop name")?;
+        ensure!(
+            target.eq_ignore_ascii_case("Default"),
+            "active desktop is {target:?}, expected Default"
+        );
+        let current = GetThreadDesktop(GetCurrentThreadId())
+            .and_then(name)
+            .context("reading the annotation thread's desktop name")?;
+        ensure!(
+            target.eq_ignore_ascii_case(&current),
+            "annotation thread is on desktop {current:?}, expected Default"
+        );
+        Ok(())
     }
 }
 
@@ -85,7 +94,7 @@ pub fn input_is_secure() -> bool {
         ) else {
             return true;
         };
-        let target = name(input);
+        let target = name(input).ok();
         let _ = CloseDesktop(input);
         target.is_some_and(|n| n.eq_ignore_ascii_case("Winlogon"))
     }
@@ -102,8 +111,8 @@ pub fn follow() -> bool {
             return false;
         };
         let current = GetThreadDesktop(GetCurrentThreadId()).ok();
-        let target = name(input);
-        if target.is_some() && current.and_then(name) == target {
+        let target = name(input).ok();
+        if target.is_some() && current.and_then(|desk| name(desk).ok()) == target {
             let _ = CloseDesktop(input);
             return true;
         }
