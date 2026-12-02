@@ -1994,6 +1994,53 @@ kbd {
   position: absolute;
   image-rendering: auto;
 }
+.annotation-tools {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.annotation-layer {
+  position: absolute;
+  pointer-events: none;
+  z-index: 1;
+}
+.annotation-layer > canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.annotation-layer > canvas[data-tool="pen"] {
+  pointer-events: auto;
+  cursor: crosshair;
+}
+.annotation-layer > canvas[data-tool="text"] {
+  pointer-events: auto;
+  cursor: text;
+}
+.annotation-editor {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 6px;
+  border: 1px solid #6b7280;
+  border-radius: 6px;
+  background: #151820;
+  color: #fff;
+  pointer-events: auto;
+}
+.annotation-editor input {
+  min-width: 0;
+  width: 14rem;
+  padding: 5px;
+  color: #fff;
+  background: #252a35;
+}
+.annotation-editor button {
+  padding: 4px 6px;
+  white-space: nowrap;
+}
 .stage-overlay {
   position: absolute;
   inset: 0;

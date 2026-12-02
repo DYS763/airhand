@@ -1,5 +1,6 @@
 import { type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { closeTab, fmtCode, toggleFullscreen } from "../lib/actions";
+import { AnnotationTools } from "./AnnotationTools";
 import { api, MOUSE_MODES, type MouseMode, type Platform } from "../lib/api";
 import { type MsgKey, t, useT } from "../lib/i18n";
 import { LocalFiles } from "../lib/files";
@@ -409,6 +410,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
               {t(s.viewOnlyPending ? "session.switchingViewOnly" : "session.viewOnly")}
             </button>
           )}
+          <AnnotationTools session={s} />
           {!s.viewOnly && <>
           <div className="menu-anchor">
             <button className={`tb-btn icon ${menu === "keys" ? "on" : ""}`} title={t("session.shortcuts")} onClick={() => toggleMenu("keys")}>
@@ -752,7 +754,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
             <span>{noticeText(s.notice)}</span>
           </div>
         )}
-        {live && s.gamePaused && <div className="lock-hint">{t("session.clickToLock")}</div>}
+        {live && !s.viewOnly && s.gamePaused && <div className="lock-hint">{t("session.clickToLock")}</div>}
         {s.remoteFiles && (
           <div className="files-bar">
             <span className="files-bar-text">

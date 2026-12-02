@@ -10,6 +10,7 @@ import type { RemoteSession } from "../lib/session";
 import { useSession, useSessionTitle, useStore } from "../lib/store";
 import { IconExpand, IconPopIn, IconShrink, IconWarn } from "./Icons";
 import { useToolbarReveal } from "./SessionView";
+import { AnnotationTools } from "./AnnotationTools";
 
 /** 所有会话的弹出窗口里的界面 */
 export function Popouts() {
@@ -61,6 +62,8 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
         <span className="popout-stats">
           {live ? `${Math.round(st.fps)} fps · ${rtt != null ? rtt : "—"} ms` : sessionStateText(s)}
         </span>
+        {s.viewOnly && <span className="popout-stats">{t("session.viewOnly")}</span>}
+        <AnnotationTools session={s} />
         <button
           className={`tb-btn icon ${fullscreen ? "on" : ""}`}
           title={fullscreen ? t("session.exitFullscreen") : t("session.fullscreen")}
@@ -90,7 +93,7 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
           </div>
         </div>
       )}
-      {live && gamePaused && <div className="lock-hint">{t("session.clickToLock")}</div>}
+      {live && !s.viewOnly && gamePaused && <div className="lock-hint">{t("session.clickToLock")}</div>}
     </>
   );
 }

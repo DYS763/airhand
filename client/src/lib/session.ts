@@ -58,6 +58,7 @@ import { renderPlan, type Area, type EnhanceLevel } from "./enhance";
 import { hitTest, layoutTiles, placeDisplays, type Rect } from "./screens";
 import { Popout } from "./popout";
 import { OS } from "./platform";
+import { SessionAnnotations, type AnnotationTool } from "./annotations";
 import { ViewScroll } from "./scroll-style";
 
 /** waiting = 对方掉线了，等它重新上线（服务器会通知，见 hostOnline） */
@@ -160,6 +161,24 @@ export class RemoteSession {
   viewOnlyPending = false;
   private viewOnlyActive = false;
   private viewOnlyWanted = false;
+  private readonly annotations = new SessionAnnotations(() => {});
+
+  get canAnnotate() { return this.viewOnlyActive && !this.viewOnlyPending && this.state === "live"; }
+  get annotationTool() { return this.annotations.tool; }
+
+  setAnnotationTool(tool: AnnotationTool) {
+    if (!this.canAnnotate) return;
+    this.annotations.setTool(this.annotationTool === tool ? null : tool);
+    this.emit();
+  }
+
+  undoAnnotation() {
+    if (this.canAnnotate) this.annotations.undo();
+  }
+
+  clearAnnotations() {
+    if (this.canAnnotate) this.annotations.clear();
+  }
 
   get viewOnly(): boolean {
     return this.viewOnlyWanted || this.viewOnlyActive || this.viewOnlyPending;
@@ -409,6 +428,7 @@ export class RemoteSession {
 
   /** 建立连接。首次连接失败会抛出错误。 */
   async start(): Promise<void> {
+    this.annotations.reset();
     const gen = this.attempt.begin();
     // 重连后旧连接的事件可能还会到达，按 gen 丢掉（画面、声音由 Worker 按连接分开：新的连接从头开始）
     const onEvent = (ev: SessionEvent) => {
@@ -613,6 +633,7 @@ export class RemoteSession {
   }
 
   dispose() {
+    this.annotations.reset();
     this.disposed = true;
     this.attempt.invalidate();
     clearTimeout(this.retryTimer);
@@ -692,12 +713,14 @@ export class RemoteSession {
         this.viewOnlyActive = ev.enabled;
         this.viewOnlyPending = false;
         this.viewOnlyWanted = ev.enabled;
+        if (!ev.enabled) this.annotations.reset();
         if (wasWatching && !ev.enabled && this.sid !== null) {
           this.command({ cmd: "clipboardSync", sid: this.sid, enabled: this.clipboardSync });
         }
         this.syncAudio();
         this.syncMic();
         this.applyCursor();
+        if (ev.enabled) this.layoutAnnotations();
         break;
       }
       case "privacy":
@@ -745,6 +768,7 @@ export class RemoteSession {
       }
       case "closed":
         if (this.disposed) return;
+        this.annotations.reset();
         this.attempt.invalidate();
         clearTimeout(this.retryTimer);
         for (const input of this.inputs) input.reset();
@@ -964,9 +988,19 @@ export class RemoteSession {
   private layout() {
     const main = this.layoutMain();
     for (const d of this.popouts.values()) this.layoutPopout(d);
+    this.layoutAnnotations();
     if (!main && !this.popouts.size) return;
     this.applyCursor();
     this.updateView();
+  }
+
+  private layoutAnnotations() {
+    if (!this.canAnnotate) return;
+    for (const [i, video] of this.canvases.entries()) {
+      const display = this.displays[this.shown[i]];
+      if (display) this.annotations.layout(video, display, this.interactive || this.canvasHome[i] !== null);
+      else this.annotations.remove(video);
+    }
   }
 
   /** 摆好主窗口里的那几路画面。画面不在页面上（例如切到了别的标签）时什么也不做，返回 false */
@@ -1101,6 +1135,7 @@ export class RemoteSession {
 
   /** 对方说了现在的显示器列表和每一路画面是哪个显示器（对方没说的时候只有第 0 路） */
   private setShown(displays: DisplayInfo[], current: number, shown: number[] | undefined) {
+    this.annotations.reconcile(this.displays, displays);
     this.displays = displays;
     this.currentDisplay = current;
     this.shown = shown?.length ? shown : [current];
@@ -1135,6 +1170,7 @@ export class RemoteSession {
     for (let i = 0; i < n; i++) {
       const home = this.homeOf(displays[i]);
       if (this.canvases[i] && this.canvasHome[i] === home) continue;
+      if (this.canvases[i]) this.annotations.remove(this.canvases[i]);
       this.canvases[i]?.remove();
       const c = this.newCanvas(home);
       this.canvases[i] = c;
@@ -1378,6 +1414,7 @@ export class RemoteSession {
       || this.viewOnlyPending || this.viewOnly === enabled) return;
     this.viewOnlyWanted = enabled;
     this.viewOnlyPending = true;
+    if (!enabled) this.annotations.reset();
     if (enabled) {
       for (const input of this.inputs) input.releaseAll();
       this.remoteFiles = null;
