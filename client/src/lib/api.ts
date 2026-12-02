@@ -15,6 +15,7 @@ import { tauriBackend } from "./backend/tauri";
 import { webBackend } from "./backend/web";
 import type { MediaView, ViewOutput } from "./console";
 import type { LocalFiles } from "./files";
+import type { Annotation } from "./annotations";
 import type { Lang } from "./i18n";
 
 export type Codec = "h264" | "h265" | "av1";
@@ -338,6 +339,7 @@ export type SystemAction =
 
 export type SessionEvent =
   | { type: "viewOnly"; enabled: boolean }
+  | { type: "annotationReady"; available: boolean }
   | {
       type: "hello";
       hostname: string;
@@ -424,6 +426,7 @@ export type Command =
   /** 打开 / 关闭被控端的防窥模式（对方的显示器黑屏、键盘鼠标不起作用） */
   | { cmd: "privacy"; sid: number; on: boolean }
   | { cmd: "viewOnly"; sid: number; enabled: boolean }
+  | { cmd: "annotation"; sid: number; op: Annotation; bounds: [number, number, number, number] | null }
   /** 把这里复制的文本发给被控端（网页版：浏览器自己读剪贴板） */
   | { cmd: "clipboard"; sid: number; text: string }
   /** 打开 / 关闭剪贴板同步 */

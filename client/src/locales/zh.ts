@@ -217,6 +217,7 @@ export default {
   "session.annotationPen": "画笔",
   "session.annotationTextTool": "文字",
   "session.annotationUndo": "撤销",
+  "session.annotationUnavailable": "被控端批注不可用",
   "session.annotationClear": "清空",
   "session.annotationText": "输入批注文字",
   "session.annotationAdd": "添加",

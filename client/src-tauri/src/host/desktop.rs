@@ -14,8 +14,9 @@ use std::cell::Cell;
 use tracing::debug;
 use windows::Win32::Foundation::{GENERIC_ALL, HANDLE};
 use windows::Win32::System::StationsAndDesktops::{
-    CloseDesktop, DESKTOP_ACCESS_FLAGS, DESKTOP_CONTROL_FLAGS, GetThreadDesktop,
-    GetUserObjectInformationW, HDESK, OpenInputDesktop, SetThreadDesktop, UOI_NAME,
+    CloseDesktop, DESKTOP_ACCESS_FLAGS, DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS,
+    GetThreadDesktop, GetUserObjectInformationW, HDESK, OpenInputDesktop, SetThreadDesktop,
+    UOI_NAME,
 };
 use windows::Win32::System::Threading::GetCurrentThreadId;
 
@@ -56,6 +57,20 @@ pub fn on_input_desktop() -> bool {
         let _ = CloseDesktop(input);
         let current = GetThreadDesktop(GetCurrentThreadId()).ok().and_then(name);
         target.is_none() || current == target
+    }
+}
+
+/// 批注线程只在它所属的普通桌面上画。打不开输入桌面时，此处也暂停批注。
+pub(super) fn annotations_can_paint() -> bool {
+    unsafe {
+        let Ok(input) = OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_READOBJECTS)
+        else {
+            return false;
+        };
+        let target = name(input);
+        let _ = CloseDesktop(input);
+        let current = GetThreadDesktop(GetCurrentThreadId()).ok().and_then(name);
+        target.is_some_and(|name| name.eq_ignore_ascii_case("Default") && Some(name) == current)
     }
 }
 

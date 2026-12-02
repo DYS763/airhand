@@ -1088,6 +1088,57 @@ fn outline_inverted(rgba: &mut [u8], invert: &[bool], w: usize, h: usize) {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    #[ignore = "requires a Windows desktop with DXGI output duplication"]
+    async fn desktop_duplication_excludes_annotations() {
+        use crate::host::annotations::Annotations;
+        use airhand_proto::session::Annotation;
+
+        let display = crate::host::capture::displays().into_iter().next().unwrap();
+        let mut overlay = Annotations::start().await.unwrap();
+        assert!(overlay.available());
+        assert!(overlay.apply(
+            Some(display.clone()),
+            Annotation::Pen {
+                display: display.name.clone(),
+                id: 1,
+                points: vec![[1000, 5000], [9000, 5000]],
+            }
+        ));
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(1), overlay.changed())
+                .await
+                .is_err()
+        );
+
+        let mut capture = crate::host::dpi_aware(|| DxgiCapturer::open(display.index)).unwrap();
+        let pixels = {
+            let mut pool = FramePool::default();
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                let update = capture
+                    .next(Duration::from_millis(100), &mut pool, false)
+                    .unwrap();
+                if let Some(frame) = update.frame {
+                    assert_eq!(frame.width, display.width);
+                    assert_eq!(frame.height, display.height);
+                    break frame;
+                }
+                assert!(Instant::now() < deadline, "DXGI produced no frame");
+            }
+        };
+        let image = pixels.pixels().unwrap();
+        let y = display.height as usize / 2;
+        let width = display.width as usize;
+        let matches = image[y * width * 4..(y + 1) * width * 4]
+            .chunks_exact(4)
+            .filter(|p| p[0].abs_diff(0x40) < 8 && p[1].abs_diff(0xdf) < 8 && p[2] >= 247)
+            .count();
+        assert!(matches < width / 2, "the annotation was captured by DXGI");
+        assert!(overlay.apply(None, Annotation::Clear));
+    }
+
     /// `w`×`h` 的测试画面：每个像素记着自己的坐标，每行末尾有 `pad` 字节填充（模拟 RowPitch）
     fn image(w: usize, h: usize, pad: usize) -> (Vec<u8>, usize) {
         let pitch = w * 4 + pad;

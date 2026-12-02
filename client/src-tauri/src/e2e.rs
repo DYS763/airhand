@@ -427,7 +427,9 @@ async fn e2e_roundtrip() {
             HostMsg::Direct(_) => {}
             // 剪贴板里的文件：这个测试不管（见 airhand_link::files 的测试、服务器的测试）
             HostMsg::Files(_) => {}
-            HostMsg::Displays { .. } => {}
+            HostMsg::Displays { .. }
+            | HostMsg::ViewOnly { .. }
+            | HostMsg::AnnotationReady { .. } => {}
             HostMsg::Mic { state, detail } => {
                 println!("麦克风: {state:?} {detail:?}");
                 rep.mic = Some(state);

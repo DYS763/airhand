@@ -29,6 +29,8 @@ use tokio::sync::{mpsc, watch};
 use tokio::time::{Interval, MissedTickBehavior};
 use tracing::{info, warn};
 
+#[cfg(windows)]
+use super::annotations::{self, Annotations};
 use super::audio::{self, AudioSubscription};
 use super::capture;
 use super::cursor::SharedCursor;
@@ -219,6 +221,8 @@ struct Desktop {
     /// 注入输入的线程：注入可能很慢（X11 上输入文字），会话的任务不等它
     injector: InjectorThread,
     view_only: bool,
+    #[cfg(windows)]
+    annotations: Option<Annotations>,
     sound: Option<AudioSubscription>,
     clip: ClipSync,
     clip_tick: Interval,
@@ -302,6 +306,7 @@ enum Tick {
     MicCheck,
     /// 防窥模式的状态变了
     Privacy,
+    AnnotationAvailability(Option<bool>),
     /// 该看看是不是走 Wi-Fi、AWDL 开着了（macOS）
     Awdl,
 }
@@ -323,6 +328,8 @@ impl Desktop {
             pipelines: (0..MAX_STREAMS).map(|_| None).collect(),
             injector: InjectorThread::new(),
             view_only: false,
+            #[cfg(windows)]
+            annotations: None,
             sound: None,
             clip: ClipSync::new(),
             clip_tick: ticker(clipboard::POLL),
@@ -358,6 +365,33 @@ impl Desktop {
     }
 
     /// 告诉控制端防窥模式现在怎么样（和上次说的一样就不说了；这个平台没有防窥模式就不说）
+    #[cfg(windows)]
+    async fn start_annotations(&mut self) -> Result<()> {
+        self.annotations = match Annotations::start().await {
+            Ok(annotations) => Some(annotations),
+            Err(err) => {
+                warn!(%err, "could not start Windows annotation overlay");
+                None
+            }
+        };
+        self.out.send(&HostMsg::AnnotationReady {
+            available: self
+                .annotations
+                .as_mut()
+                .is_some_and(Annotations::available),
+        })?;
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    fn stop_annotations(&mut self) -> Result<()> {
+        if self.annotations.take().is_some() {
+            self.out
+                .send(&HostMsg::AnnotationReady { available: false })?;
+        }
+        Ok(())
+    }
+
     fn send_privacy(&mut self) -> Result<()> {
         let Some(p) = self.screens.privacy() else {
             return Ok(());
@@ -595,6 +629,10 @@ impl Platform for Desktop {
                 enabled: self.view_only,
             })?;
         }
+        #[cfg(windows)]
+        if self.view_only {
+            self.start_annotations().await?;
+        }
         if self.displays.is_empty() {
             self.out.send(&notice(Notice::NoDisplays))?;
         }
@@ -655,7 +693,31 @@ impl Platform for Desktop {
             return Ok(());
         }
         match req {
-            Request::Annotation { .. } => {}
+            Request::Annotation { op, bounds } => {
+                #[cfg(windows)]
+                if self.view_only
+                    && let Some(overlay) = &self.annotations
+                {
+                    let display = if let Some(name) = op.display() {
+                        let Some(display) = self
+                            .view
+                            .iter()
+                            .filter_map(|stream| self.displays.get(stream.display as usize))
+                            .find(|d| d.name == name && Some(annotations::bounds(d)) == bounds)
+                        else {
+                            return Ok(());
+                        };
+                        Some(display.clone())
+                    } else {
+                        None
+                    };
+                    if !overlay.apply(display, op) {
+                        self.stop_annotations()?;
+                    }
+                }
+                #[cfg(not(windows))]
+                let _ = (op, bounds);
+            }
             Request::ViewOnly(enabled) => {
                 if cfg!(windows) {
                     if self.view_only != enabled {
@@ -677,6 +739,12 @@ impl Platform for Desktop {
                         }
                     }
                     self.out.send(&HostMsg::ViewOnly { enabled })?;
+                }
+                #[cfg(windows)]
+                if enabled && self.annotations.is_none() {
+                    self.start_annotations().await?;
+                } else if !enabled {
+                    self.stop_annotations()?;
                 }
             }
             // 晚到太久的输入已经换成了"释放所有按键"。交给注入线程就返回：在这里等它注入完的话，
@@ -743,7 +811,15 @@ impl Platform for Desktop {
     }
 
     async fn next_event(&mut self) -> Tick {
+        let annotation_availability = async {
+            #[cfg(windows)]
+            if let Some(active) = &mut self.annotations {
+                return active.changed().await;
+            }
+            std::future::pending().await
+        };
         tokio::select! {
+            status = annotation_availability => Tick::AnnotationAvailability(status),
             _ = self.clip_tick.tick(), if !self.view_only => Tick::Clipboard,
             // 声音采集打不开 / 恢复了（只在控制端开着声音时）
             failure = audio_failure(&mut self.sound) => Tick::Audio(failure),
@@ -816,6 +892,12 @@ impl Platform for Desktop {
                 if !now.is_empty() && now != self.displays {
                     let next = follow_view(&self.displays, &self.view, &now, fill_in.as_deref());
                     info!(session_id, ?now, view = ?next, "displays changed");
+                    #[cfg(windows)]
+                    if let Some(overlay) = &self.annotations
+                        && !overlay.reconcile(now.clone())
+                    {
+                        self.stop_annotations()?;
+                    }
                     self.displays = now;
                     // 序号没变的那几路接着编：采集线程自己会重新打开（旋转、改分辨率……）
                     self.apply_view(next).await;
@@ -825,6 +907,15 @@ impl Platform for Desktop {
             }
             Tick::Mic(status) => self.send_mic(status)?,
             Tick::Privacy => self.send_privacy()?,
+            Tick::AnnotationAvailability(status) => {
+                #[cfg(windows)]
+                match status {
+                    Some(available) => self.out.send(&HostMsg::AnnotationReady { available })?,
+                    None => self.stop_annotations()?,
+                }
+                #[cfg(not(windows))]
+                let _ = status;
+            }
             // 插上 / 拔掉网线、暂停 / 恢复了 AWDL：提示控制端，或者撤下提示
             Tick::Awdl => {
                 let active = tokio::task::spawn_blocking(super::awdl_hint)

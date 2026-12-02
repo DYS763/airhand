@@ -2,7 +2,10 @@ import { t } from "../lib/i18n";
 import type { RemoteSession } from "../lib/session";
 
 export function AnnotationTools({ session }: { session: RemoteSession }) {
-  if (!session.canAnnotate) return null;
+  if (!session.canAnnotate) {
+    if (!session.viewOnlySupported || !session.viewOnly || session.viewOnlyPending || session.state !== "live") return null;
+    return <span className="tb-btn" role="status">{t("session.annotationUnavailable")}</span>;
+  }
   return (
     <div className="annotation-tools" role="group" aria-label={t("session.annotations")}>
       <button type="button" className={`tb-btn ${session.annotationTool === "pen" ? "on" : ""}`}

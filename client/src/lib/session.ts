@@ -58,7 +58,7 @@ import { renderPlan, type Area, type EnhanceLevel } from "./enhance";
 import { hitTest, layoutTiles, placeDisplays, type Rect } from "./screens";
 import { Popout } from "./popout";
 import { OS } from "./platform";
-import { SessionAnnotations, type AnnotationTool } from "./annotations";
+import { SessionAnnotations, type Annotation, type AnnotationTool } from "./annotations";
 import { ViewScroll } from "./scroll-style";
 
 /** waiting = 对方掉线了，等它重新上线（服务器会通知，见 hostOnline） */
@@ -161,10 +161,31 @@ export class RemoteSession {
   viewOnlyPending = false;
   private viewOnlyActive = false;
   private viewOnlyWanted = false;
-  private readonly annotations = new SessionAnnotations(() => {});
+  annotationAvailable = false;
+  private readonly annotations = new SessionAnnotations((op) => this.sendAnnotation(op));
 
-  get canAnnotate() { return this.viewOnlyActive && !this.viewOnlyPending && this.state === "live"; }
+  get canAnnotate() {
+    return this.viewOnlySupported && this.viewOnlyActive && !this.viewOnlyPending &&
+      this.annotationAvailable && this.state === "live";
+  }
   get annotationTool() { return this.annotations.tool; }
+
+  private sendAnnotation(op: Annotation) {
+    const sid = this.sid;
+    if (!this.canAnnotate || sid === null) return;
+    const display = "display" in op ? this.displays.find((d) => d.name === op.display) : null;
+    if ("display" in op && !display) return;
+    const bounds: [number, number, number, number] | null =
+      display ? [display.x, display.y, display.width, display.height] : null;
+    void api.command({ cmd: "annotation", sid, op, bounds }).catch(() => {
+      if (this.sid !== sid || !this.canAnnotate) return;
+      // 清掉被控端可能只收到一部分的批注，同时保留仅观看。
+      this.annotationAvailable = false;
+      this.annotations.reset();
+      this.emit();
+      this.command({ cmd: "annotation", sid, op: { type: "clear" }, bounds: null });
+    });
+  }
 
   setAnnotationTool(tool: AnnotationTool) {
     if (!this.canAnnotate) return;
@@ -438,6 +459,7 @@ export class RemoteSession {
     this.viewOnlySupported = false;
     this.viewOnlyPending = false;
     this.viewOnlyActive = false;
+    this.annotationAvailable = false;
     // 光标的槽位是被控端为一个会话分配的：新的会话从头开始
     this.cursorSlots.clear();
     // 在连接之前清掉旧提示：被控端紧跟在 Hello 后面发的提示可能比 connect 的返回值先到
@@ -713,7 +735,10 @@ export class RemoteSession {
         this.viewOnlyActive = ev.enabled;
         this.viewOnlyPending = false;
         this.viewOnlyWanted = ev.enabled;
-        if (!ev.enabled) this.annotations.reset();
+        if (!ev.enabled) {
+          this.annotationAvailable = false;
+          this.annotations.reset();
+        }
         if (wasWatching && !ev.enabled && this.sid !== null) {
           this.command({ cmd: "clipboardSync", sid: this.sid, enabled: this.clipboardSync });
         }
@@ -723,6 +748,11 @@ export class RemoteSession {
         if (ev.enabled) this.layoutAnnotations();
         break;
       }
+      case "annotationReady":
+        this.annotationAvailable = ev.available;
+        if (this.canAnnotate) this.layoutAnnotations();
+        else this.annotations.reset();
+        break;
       case "privacy":
         this.privacyState = ev.state;
         this.privacyDetail = ev.detail;
