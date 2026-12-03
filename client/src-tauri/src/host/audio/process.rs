@@ -32,9 +32,11 @@ const DISCOVERY: Duration = Duration::from_millis(100);
 const MIX_DELAY: Duration = Duration::from_millis(125);
 const FRAME: usize = AUDIO_SAMPLE_RATE as usize / 100;
 const SAMPLES: usize = FRAME * 2;
+// OBS 的进程环回从 Windows 10 2004 开启，早于微软示例列出的 20348。
+const MIN_PROCESS_LOOPBACK_BUILD: u32 = 19041;
 
 pub(crate) fn supports_exclusions() -> bool {
-    windows_version::OsVersion::current().build >= 20348
+    windows_version::OsVersion::current().build >= MIN_PROCESS_LOOPBACK_BUILD
 }
 
 pub(crate) fn pick_executables() -> Result<Vec<String>> {
@@ -287,7 +289,7 @@ impl Filtered {
     pub fn open(exclusions: &[String]) -> Result<Self> {
         ensure!(
             supports_exclusions(),
-            "application audio exclusions require Windows build 20348 or newer"
+            "application audio exclusions require Windows build {MIN_PROCESS_LOOPBACK_BUILD} or newer"
         );
         let (enumerator, device, sessions) = unsafe {
             // Loopback::open 也可能已初始化过该线程。
@@ -512,7 +514,7 @@ mod live_tests {
 
     // 启动三个不同名称的独立进程，用不可混淆的测试音验证音频会话发现、系统采集和混音。
     #[test]
-    #[ignore = "requires Windows 11 and an output device"]
+    #[ignore = "requires Windows 10 version 2004 or newer and an output device"]
     fn configured_apps_are_excluded_from_live_audio() {
         use std::process::{Child, Command, Stdio};
 

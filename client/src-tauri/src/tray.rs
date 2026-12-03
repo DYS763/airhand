@@ -213,8 +213,8 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
             audio.append(&label(
                 app,
                 tr!(
-                    "需要 Windows 11 或对应版本",
-                    "Requires Windows 11 or equivalent"
+                    "需要 Windows 10 2004 或更新版本",
+                    "Requires Windows 10 version 2004 or later"
                 ),
             )?)?;
         }
