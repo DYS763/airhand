@@ -105,6 +105,8 @@ export class RemoteInput {
   private send: (events: InputEvent[]) => void;
   private connected: () => boolean;
   private _interactive = false;
+  mouseEnabled = true;
+  keyboardEnabled = true;
   private queue: InputEvent[] = [];
   private timer: ReturnType<typeof setTimeout> | undefined;
   private scheduled = false;
@@ -265,6 +267,7 @@ export class RemoteInput {
   releaseAll() {
     this.pressed.clear();
     this.buttons = 0;
+    this.queue.length = 0;
     this.enqueue([{ type: "releaseAll" }], true);
     this.settleRemoteCursor();
   }
@@ -275,7 +278,7 @@ export class RemoteInput {
    */
   repoint(at?: Point) {
     if (at) this.lastPointer = { clientX: at.clientX, clientY: at.clientY };
-    if (!this._interactive || this.relative || this.gamePaused || !this.lastPointer) return;
+    if (!this._interactive || !this.mouseEnabled || this.relative || this.gamePaused || !this.lastPointer) return;
     this.enqueue([{ type: "mouseMove", ...this.pos(this.lastPointer) }], false);
   }
 
@@ -373,7 +376,7 @@ export class RemoteInput {
 
   private lock() {
     const c = this.canvas as unknown as Lockable;
-    if (!this._interactive || this.locked || this.lockPending || typeof c.requestPointerLock !== "function") return;
+    if (!this._interactive || !this.mouseEnabled || this.locked || this.lockPending || typeof c.requestPointerLock !== "function") return;
     this.lockPending = true;
     const attempt = (raw: boolean): Promise<void> => {
       let r: Promise<void> | void;
@@ -501,9 +504,13 @@ export class RemoteInput {
         this.onModeChange?.();
       }, { signal });
     }
-    on("pointermove", e => { if (this._interactive) this.pointer(e, false, true); });
+    on("pointermove", e => { if (this._interactive && this.mouseEnabled) this.pointer(e, false, true); });
     on("pointerdown", e => {
       if (!this._interactive) return;
+      if (!this.mouseEnabled) {
+        if (this.keyboardEnabled) this.focus();
+        return;
+      }
       e.preventDefault(); this.focus();
       // 游戏模式没锁定：这一下只是锁定，从按下到松开都不发给对方（游戏里点一下可能就是开枪、选中东西）
       if (this.gamePaused) {
@@ -519,7 +526,7 @@ export class RemoteInput {
       this.pointer(e, true);
     });
     on("pointerup", e => {
-      if (!this._interactive) return;
+      if (!this._interactive || !this.mouseEnabled) return;
       e.preventDefault();
       // 重新锁定的那一下松开了（按下时一起按着的键都松开）：之后的照常发
       if (this.swallowing) {
@@ -532,7 +539,7 @@ export class RemoteInput {
     on("contextmenu", e => e.preventDefault());
     on("auxclick", e => e.preventDefault());
     on("wheel", e => {
-      if (!this._interactive) return;
+      if (!this._interactive || !this.mouseEnabled) return;
       e.preventDefault();
       if (this.gamePaused) return;
       const unit = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? 360 : 1.2;
@@ -543,9 +550,9 @@ export class RemoteInput {
       const clamp = (n: number) => Math.max(-32000, Math.min(32000, n));
       this.enqueue([{ type: "wheel", dx: clamp(dx), dy: clamp(dy) }], true);
     }, { passive: false });
-    on("paste", e => { if (this._interactive) this.onPaste?.(e); });
+    on("paste", e => { if (this._interactive && this.keyboardEnabled) this.onPaste?.(e); });
     on("keydown", e => {
-      if (!this._interactive) return;
+      if (!this._interactive || !this.keyboardEnabled) return;
       // 粘贴键：不拦住浏览器，它接着触发 paste 事件（见 onPaste）；这个键放到它后面发
       const paste = this.onPaste !== null && !e.repeat && isPasteKey(e);
       if (!paste) e.preventDefault();
@@ -574,7 +581,7 @@ export class RemoteInput {
       this.enqueue([{ type: "key", code: this.outgoingCode(code), down: true }], true);
     });
     on("keyup", e => {
-      if (!this._interactive) return;
+      if (!this._interactive || !this.keyboardEnabled) return;
       e.preventDefault(); e.stopPropagation();
       const code = physicalCode(e);
       if (!code) return;

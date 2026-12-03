@@ -109,6 +109,30 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
             overlay.invalidate()
         }
 
+    internal var mouseForwarding = true
+        set(value) {
+            if (field == value) return
+            field = value
+            if (!value) {
+                gestures.cancel()
+                freeIds.clear()
+                mouseButtons = 0
+                smooth.cancel()
+            }
+            updateRelative()
+            overlay.invalidate()
+        }
+
+    internal var keyboardForwarding = true
+        set(value) {
+            if (field == value) return
+            field = value
+            if (!value) {
+                host.keyboard.releaseKeys()
+                hideKeyboard()
+            }
+        }
+
     /** 弹出软键盘时为 true（这时视图才是一个"编辑框"） */
     var keyboardWanted = false
 
@@ -479,7 +503,7 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
             hiddenWhilePressed = held
             overlay.invalidate()
         }
-        val r = interactive && (mouseLock || !cursor.visible || hiddenWhilePressed)
+        val r = interactive && mouseForwarding && (mouseLock || !cursor.visible || hiddenWhilePressed)
         if (gestures.relative != r) {
             gestures.relative = r
             fracX = 0f
@@ -512,7 +536,7 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
     /** 相对移动时抓住外接鼠标：系统指针隐藏，鼠标事件都交给 [onCapturedPointerEvent]（原始移动量） */
     private fun updateCapture() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        val want = interactive && gestures.relative && mouseSeen && hasWindowFocus() && editor == null
+        val want = interactive && mouseForwarding && gestures.relative && mouseSeen && hasWindowFocus() && editor == null
         if (want && !hasPointerCapture()) {
             requestPointerCapture()
         } else if (!want && hasPointerCapture()) {
@@ -525,14 +549,14 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
      * 直通（控制手机）不画光标，系统指针照常显示；抓住鼠标时系统自己会隐藏
      */
     override fun onResolvePointerIcon(event: MotionEvent, pointerIndex: Int): PointerIcon? {
-        if (interactive && showCursor && editor == null && content.contains(event.getX(pointerIndex), event.getY(pointerIndex))) {
+        if (interactive && mouseForwarding && showCursor && editor == null && content.contains(event.getX(pointerIndex), event.getY(pointerIndex))) {
             return PointerIcon.getSystemIcon(context, PointerIcon.TYPE_NULL)
         }
         return super.onResolvePointerIcon(event, pointerIndex)
     }
 
     override fun onCapturedPointerEvent(e: MotionEvent): Boolean {
-        if (!interactive) return false
+        if (!interactive || !mouseForwarding) return false
         if (e.actionMasked == MotionEvent.ACTION_SCROLL) {
             scroll(e)
             return true
@@ -635,6 +659,7 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
             edit(it, e)
             return true
         }
+        if (!mouseForwarding && (fromMouse || game.layout == null)) return false
         if (fromMouse) return mouse(e)
         val wasPressing = gestures.pressing
         if (game.layout != null) split(e) else touch(e)
@@ -681,7 +706,7 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
     }
 
     internal fun configureViewing(mode: ViewingMode, screen: AnnotationScreen, live: Boolean): Boolean {
-        observeOnly = mode.inputBlocked
+        observeOnly = mode.inputBlocked || mode.hostWatching
         interactive = !observeOnly
         val displayChanged = annotationScreen.current != screen.current || annotationScreen.switching != screen.switching
         annotationScreen = screen
@@ -987,7 +1012,7 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
     }
 
     override fun onGenericMotionEvent(e: MotionEvent): Boolean {
-        if (!interactive || !e.isFromSource(InputDevice.SOURCE_CLASS_POINTER)) return super.onGenericMotionEvent(e)
+        if (!interactive || !mouseForwarding || !e.isFromSource(InputDevice.SOURCE_CLASS_POINTER)) return super.onGenericMotionEvent(e)
         // 鼠标指针停在哪（编辑方案时也记着）：被系统改成滑动的滚轮从这里开始
         if (e.isFromSource(InputDevice.SOURCE_MOUSE)) swipeWheel.pointerAt(e.x, e.y)
         // 编辑方案时不操作对方
@@ -1147,7 +1172,7 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
      * 返回、音量键等留给本机；电视上、编辑游戏按键时不发。返回是否发了
      */
     fun hardwareKey(e: KeyEvent): Boolean {
-        if (!interactive || editor != null || !hasWindowFocus() || e.keyCode in LOCAL_KEYS) return false
+        if (!interactive || !keyboardForwarding || editor != null || !hasWindowFocus() || e.keyCode in LOCAL_KEYS) return false
         if (e.device?.isVirtual != false) return false
         return host.keyboard.key(e)
     }

@@ -210,7 +210,6 @@ impl Slot {
     }
 
     /// 继续连接但只观看。仅观看会话之后断开时，无需执行结束远控时的锁屏。
-    #[cfg(windows)]
     pub fn view_only(&self) {
         if let Some(mut presence) = self.0.lock().unwrap().take() {
             presence.ended = true;

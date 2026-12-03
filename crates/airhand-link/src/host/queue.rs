@@ -78,6 +78,7 @@ impl Place {
             | HostMsg::Privacy { .. }
             | HostMsg::ViewOnly { .. }
             | HostMsg::AnnotationReady { .. }
+            | HostMsg::InputPermissions(_)
             | HostMsg::Files(_) => queued(None),
         }
     }

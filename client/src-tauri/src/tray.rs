@@ -185,6 +185,48 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
         }
     }
     // 被控端的设置：知道现在的设置时才有（被控端启动了；Windows 安装版：连上了服务里的被控端）
+    #[cfg(windows)]
+    if let Some(disabled) = st.host.annotations_disabled {
+        menu.append(&CheckMenuItem::with_id(
+            app,
+            "annotations_disabled",
+            tr!("关闭批注", "Disable remote annotations"),
+            true,
+            disabled,
+            None::<&str>,
+        )?)?;
+    }
+    #[cfg(windows)]
+    if let Some(exclusions) = &st.host.audio_exclusions {
+        let audio = Submenu::new(
+            app,
+            tr!("共享声音排除应用", "Exclude apps from shared audio"),
+            true,
+        )?;
+        if crate::host::audio::supports_exclusions() {
+            audio.append(&item(
+                app,
+                "audio_exclusion_add",
+                tr!("添加应用（可多选）…", "Add apps (select multiple)…"),
+            )?)?;
+        } else {
+            audio.append(&label(
+                app,
+                tr!(
+                    "需要 Windows 11 或对应版本",
+                    "Requires Windows 11 or equivalent"
+                ),
+            )?)?;
+        }
+        for (i, name) in exclusions.iter().enumerate() {
+            audio.append(&item(
+                app,
+                &format!("audio_exclusion:{i}"),
+                tr!("移除 {name}", "Remove {name}"),
+            )?)?;
+        }
+        menu.append(&audio)?;
+    }
     if let Some(on) = st.host.lock_on_end {
         menu.append(&CheckMenuItem::with_id(
             app,
@@ -398,7 +440,7 @@ fn host_items(app: &AppHandle, menu: &Menu<Wry>, st: &AppStatus) -> tauri::Resul
                 app,
                 format!("⚠ {}", controlled_by(st.host.controllers.len())),
             )?)?;
-            for c in st.host.controllers.iter().take(5) {
+            for c in st.host.controllers.iter() {
                 let name = if c.peer.name.is_empty() {
                     tr!("未知设备", "Unknown device")
                 } else {
@@ -413,7 +455,34 @@ fn host_items(app: &AppHandle, menu: &Menu<Wry>, st: &AppStatus) -> tauri::Resul
                     ),
                     None => format!("    {name} ({})", c.peer.ip),
                 };
-                menu.append(&label(app, line)?)?;
+                if let Some(grant) = c.input {
+                    let device = Submenu::new(app, line.trim(), true)?;
+                    for (id, title, checked) in [
+                        (
+                            "view",
+                            tr!("仅观看", "View only"),
+                            !grant.mouse && !grant.keyboard,
+                        ),
+                        ("mouse", tr!("允许鼠标", "Allow mouse"), grant.mouse),
+                        (
+                            "keyboard",
+                            tr!("允许键盘", "Allow keyboard"),
+                            grant.keyboard,
+                        ),
+                    ] {
+                        device.append(&CheckMenuItem::with_id(
+                            app,
+                            format!("host_input:{id}:{}", c.session_id),
+                            title,
+                            true,
+                            checked,
+                            None::<&str>,
+                        )?)?;
+                    }
+                    menu.append(&device)?;
+                } else {
+                    menu.append(&label(app, line)?)?;
+                }
             }
             menu.append(&item(
                 app,

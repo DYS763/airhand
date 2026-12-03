@@ -186,7 +186,8 @@ fun PhoneSession(
     val phase by session.phase.collectAsState()
     val viewing by session.viewing.collectAsState()
     val annotationScreen by session.annotationScreen.collectAsState()
-    val observing = viewing.inputBlocked
+    val observing = viewing.inputBlocked || viewing.hostWatching
+    val inputAccess by session.inputAccess.collectAsState()
     // 连上之后以对方报告的平台为准
     val os = hello?.platform?.takeIf { it != OsKind.UNKNOWN } ?: OsKind.of(hostOs)
     val touch = hello?.touch == true
@@ -218,11 +219,11 @@ fun PhoneSession(
     LaunchedEffect(viewing, annotationScreen, live) {
         if (view.configureViewing(viewing, annotationScreen, live)) session.refreshViewingFrame()
     }
-    LaunchedEffect(observing) {
-        if (observing) {
-            keyboardOpen.value = false
-            editor = null
-        }
+    LaunchedEffect(observing, inputAccess) {
+        view.mouseForwarding = inputAccess.effectiveMouse
+        view.keyboardForwarding = inputAccess.effectiveKeyboard
+        if (observing || !inputAccess.effectiveKeyboard) keyboardOpen.value = false
+        if (observing) editor = null
     }
 
     val displays by session.displays.collectAsState()
@@ -249,9 +250,11 @@ fun PhoneSession(
     }
 
     // 键盘：按钮 / 三指点击打开；用系统的返回收起时同步状态
-    val imeVisible = !observing && WindowInsets.isImeVisible
+    val imeVisible = !observing && inputAccess.effectiveKeyboard && WindowInsets.isImeVisible
     var imeWasVisible by remember { mutableStateOf(false) }
-    LaunchedEffect(keyboardOpen.value) { if (keyboardOpen.value) view.showKeyboard() else view.hideKeyboard() }
+    LaunchedEffect(keyboardOpen.value, inputAccess.effectiveKeyboard) {
+        if (keyboardOpen.value && inputAccess.effectiveKeyboard) view.showKeyboard() else view.hideKeyboard()
+    }
     LaunchedEffect(imeVisible) {
         if (imeWasVisible && !imeVisible) keyboardOpen.value = false
         imeWasVisible = imeVisible
@@ -296,8 +299,8 @@ fun PhoneSession(
             listOfNotNull(
                 audioError?.let { "localAudio" to ctx.getString(R.string.audio_playback_failed, it) },
                 (PRIVACY_NOTICE to ctx.getString(R.string.privacy_failed, privacyDetail ?: "—")).takeIf { privacy == PrivacyState.FAILED },
-                ("annotation" to ctx.getString(R.string.pen_unavailable))
-                    .takeIf { live && viewing.confirmed == true && viewing.pending == null && viewing.annotationReady == false },
+                ("annotation" to ctx.getString(if (viewing.annotationsDisabledByHost) R.string.pen_disabled_by_host else R.string.pen_unavailable))
+                    .takeIf { live && viewing.annotationMode && viewing.pending == null && viewing.annotationReady == false },
             ).filter { it.first !in dismissed }
         if (editor == null) {
             Column(
@@ -731,6 +734,7 @@ private fun MainMenu(
     }
     Spacer(Modifier.height(8.dp))
 
+    val access by session.inputAccess.collectAsState()
     // 4 个最高频单步快捷动作
     FlowRow(
         Modifier.padding(horizontal = 8.dp),
@@ -742,7 +746,7 @@ private fun MainMenu(
                 onViewing(false)
             }
         } else {
-            Action(Icons.Outlined.Keyboard, stringResource(R.string.menu_keyboard), cell, onClick = onKeyboard)
+            Action(Icons.Outlined.Keyboard, stringResource(R.string.menu_keyboard), cell, enabled = access.effectiveKeyboard, onClick = onKeyboard)
         }
         Action(
             if (audioOn) Icons.AutoMirrored.Outlined.VolumeUp else Icons.AutoMirrored.Outlined.VolumeOff,
@@ -761,12 +765,14 @@ private fun MainMenu(
 
     HorizontalDivider(Modifier.padding(horizontal = 20.dp, vertical = 6.dp))
 
-    if (viewing.confirmed == false && viewing.pending == null) {
+    if (viewing.hostWatching || (viewing.confirmed == false && viewing.pending == null)) {
         ListItem(
             headlineContent = { Text(stringResource(R.string.view_only)) },
-            supportingContent = { Text(stringResource(R.string.view_only_desc)) },
+            supportingContent = {
+                Text(stringResource(if (viewing.hostWatching) R.string.input_denied_by_host else R.string.view_only_desc))
+            },
             leadingContent = { Icon(Icons.Outlined.Visibility, null) },
-            modifier = Modifier.clickable { onViewing(true) },
+            modifier = Modifier.clickable(enabled = !viewing.hostWatching) { onViewing(true) },
         )
     }
 
@@ -1064,7 +1070,7 @@ private fun VideoCategoryPage(
         Displays(session, onDone = onClose)
     }
 
-    if (privacy != null && !viewing.inputBlocked) {
+    if (privacy != null && !viewing.inputBlocked && !viewing.hostWatching) {
         MenuSection(stringResource(R.string.privacy_toggle))
         Privacy(session, os)
     }
@@ -1099,6 +1105,13 @@ private fun MouseTouchCategoryPage(
     onMode: (UiMode) -> Unit,
     onUpdate: ((Settings) -> Settings) -> Unit,
 ) {
+    val access by session.inputAccess.collectAsState()
+    ToggleRow(
+        title = stringResource(R.string.forward_mouse),
+        desc = stringResource(if (access.hostMouse) R.string.forward_mouse_desc else R.string.input_denied_by_host),
+        checked = access.mouse,
+    ) { session.setInputForwarding(mouse = true, on = it) }
+
     val mouseLock by session.mouseLock.collectAsState()
     val lockable = os != OsKind.ANDROID && os != OsKind.IOS
 
@@ -1120,6 +1133,7 @@ private fun MouseTouchCategoryPage(
             title = stringResource(if (mouseLock) R.string.menu_mouse_lock_on else R.string.menu_mouse_lock_off),
             desc = stringResource(R.string.menu_mouse_lock_desc),
             checked = mouseLock,
+            enabled = access.effectiveMouse,
         ) { v -> session.mouseLock.value = v }
     }
     ToggleRow(
@@ -1194,6 +1208,13 @@ private fun KeyboardCategoryPage(
     onSendAction: (SystemAction) -> Unit,
     onClose: () -> Unit,
 ) {
+    val access by session.inputAccess.collectAsState()
+    ToggleRow(
+        title = stringResource(R.string.forward_keyboard),
+        desc = stringResource(if (access.hostKeyboard) R.string.forward_keyboard_desc else R.string.input_denied_by_host),
+        checked = access.keyboard,
+    ) { session.setInputForwarding(mouse = false, on = it) }
+
     ToggleRow(
         title = stringResource(R.string.double_tap_keyboard),
         desc = stringResource(R.string.double_tap_keyboard_desc),

@@ -153,13 +153,32 @@ async fn open_session(
 #[tokio::test(flavor = "multi_thread")]
 #[ignore]
 async fn e2e_windows_view_only_annotations() {
-    use airhand_proto::session::Annotation;
+    use airhand_proto::session::{Annotation, InputPermissions};
+
+    use crate::host::gate::InputSetting;
+
+    async fn wait_control(
+        recv: &mut airhand_link::controller::HostReceiver,
+        matches: impl Fn(&HostMsg) -> bool,
+    ) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let FromHost::Control(msg) = recv.recv().await.unwrap()
+                    && matches(&msg)
+                {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("expected host control message");
+    }
 
     let server = std::env::var("AIRHAND_E2E_RELAY").expect("AIRHAND_E2E_RELAY");
     let fingerprint = std::env::var("AIRHAND_E2E_RELAY_FP").expect("AIRHAND_E2E_RELAY_FP");
     crate::config::apply_server(&crate::config::ServerChoice::new(&server, &fingerprint).unwrap());
     let hub = status::new_hub();
-    let _host = HostService::start(hub.clone(), HostCode::default());
+    let host = HostService::start(hub.clone(), HostCode::default());
     let (code, pairing) = wait_host(&hub).await;
     let mut sig = airhand_link::net::connect_signal(&crate::config::link(), Role::Controller, None)
         .await
@@ -251,6 +270,78 @@ async fn e2e_windows_view_only_annotations() {
     wait_mode(false).await;
     ctl.send(&ControllerMsg::ViewOnly { enabled: true }).await;
     wait_mode(true).await;
+    host.gate().set_annotations_disabled(true);
+    wait_control(&mut recv, |msg| {
+        matches!(msg,
+            HostMsg::AnnotationReady { available: false, detail: Some(detail) }
+            if detail == "disabledByHost"
+        )
+    })
+    .await;
+    ctl.send(&ControllerMsg::Annotation {
+        op: Annotation::Clear,
+        bounds: None,
+    })
+    .await;
+    host.gate().set_annotations_disabled(false);
+    wait_control(&mut recv, |msg| {
+        matches!(
+            msg,
+            HostMsg::AnnotationReady {
+                available: true,
+                ..
+            }
+        )
+    })
+    .await;
+
+    ctl.send(&ControllerMsg::ViewOnly { enabled: false }).await;
+    wait_control(&mut recv, |msg| {
+        matches!(
+            msg,
+            HostMsg::AnnotationReady {
+                available: false,
+                ..
+            }
+        )
+    })
+    .await;
+    let session_id = hub.borrow().host.controllers[0].session_id;
+    for (setting, on, expected) in [
+        (
+            InputSetting::Mouse,
+            false,
+            InputPermissions {
+                mouse: false,
+                keyboard: true,
+            },
+        ),
+        (
+            InputSetting::ViewOnly,
+            true,
+            InputPermissions {
+                mouse: false,
+                keyboard: false,
+            },
+        ),
+    ] {
+        host.gate().set_input(session_id, setting, on);
+        wait_control(
+            &mut recv,
+            |msg| matches!(msg, HostMsg::InputPermissions(grant) if *grant == expected),
+        )
+        .await;
+    }
+    wait_control(&mut recv, |msg| {
+        matches!(
+            msg,
+            HostMsg::AnnotationReady {
+                available: true,
+                ..
+            }
+        )
+    })
+    .await;
     let _ = ctl.send.finish();
 }
 
@@ -535,7 +626,8 @@ async fn e2e_roundtrip() {
             HostMsg::Files(_) => {}
             HostMsg::Displays { .. }
             | HostMsg::ViewOnly { .. }
-            | HostMsg::AnnotationReady { .. } => {}
+            | HostMsg::AnnotationReady { .. }
+            | HostMsg::InputPermissions(_) => {}
             HostMsg::Mic { state, detail } => {
                 println!("麦克风: {state:?} {detail:?}");
                 rep.mic = Some(state);

@@ -123,6 +123,12 @@ class InputSender(private val deliver: (JSONArray) -> Unit) {
         deliver(a)
     }
 
+    fun discard() = synchronized(lock) {
+        handler.removeCallbacks(flushTask)
+        pending.clear()
+        scheduled = false
+    }
+
     fun release() {
         handler.post { flush() }
         thread.quitSafely()

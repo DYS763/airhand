@@ -239,6 +239,10 @@ pub enum SessionEvent {
     ViewOnly {
         enabled: bool,
     },
+    InputPermissions {
+        mouse: bool,
+        keyboard: bool,
+    },
     AnnotationReady {
         available: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -823,6 +827,12 @@ pub(super) async fn run(
                 }
                 HostMsg::ViewOnly { enabled } => {
                     let _ = out.event(SessionEvent::ViewOnly { enabled });
+                }
+                HostMsg::InputPermissions(grant) => {
+                    let _ = out.event(SessionEvent::InputPermissions {
+                        mouse: grant.mouse,
+                        keyboard: grant.keyboard,
+                    });
                 }
                 HostMsg::AnnotationReady { available, detail } => {
                     let _ = out.event(SessionEvent::AnnotationReady { available, detail });

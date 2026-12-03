@@ -117,6 +117,8 @@ pub struct Settings {
     /// 远程控制结束后锁屏（`lock_on_end`，被控端，见 `host::ending`）。模板里没有它：在托盘菜单里切换时写入
     /// （[`save_lock_on_end`]，马上生效，不用重新启动）
     pub lock_on_end: bool,
+    pub annotations_disabled: bool,
+    pub audio_exclusions: Vec<String>,
     /// 不自动睡眠（`prevent_sleep`，macOS 被控端，见 `host::power`）。模板里没有它：在菜单栏图标的菜单里切换时写入
     /// （[`save_prevent_sleep`]，马上生效，不用重新启动）
     pub prevent_sleep: bool,
@@ -142,6 +144,8 @@ impl Default for Settings {
             language: None,
             privacy_mode: true,
             lock_on_end: true,
+            annotations_disabled: false,
+            audio_exclusions: Vec::new(),
             prevent_sleep: false,
             pause_awdl: false,
             update_channel: crate::update::Channel::Stable,
@@ -255,6 +259,15 @@ fn parse(text: &str) -> Result<Settings> {
     }
     if let Some(v) = doc.get("privacy_mode").and_then(|v| v.as_bool()) {
         s.privacy_mode = v;
+    }
+    if let Some(v) = doc.get("annotations_disabled").and_then(|v| v.as_bool()) {
+        s.annotations_disabled = v;
+    }
+    if let Some(v) = doc.get("audio_exclusions").and_then(|v| v.as_array()) {
+        s.audio_exclusions = v
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .collect();
     }
     if let Some(v) = doc.get("lock_on_end").and_then(|v| v.as_bool()) {
         s.lock_on_end = v;
@@ -735,6 +748,11 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
     {
         put_language(&mut doc, lang);
     }
+    for key in ["annotations_disabled", "audio_exclusions"] {
+        if let Some(v) = old.get(key).and_then(Item::as_value) {
+            doc[key] = Item::Value(v.clone());
+        }
+    }
     if let Some(on) = old.get("lock_on_end").and_then(Item::as_bool) {
         put_lock_on_end(&mut doc, on);
     }
@@ -998,6 +1016,23 @@ fn put_language(doc: &mut DocumentMut, lang: Lang) {
 }
 
 /// 保存"结束远程后锁屏"（托盘菜单里切换的）
+#[cfg(windows)]
+pub fn save_annotations_disabled(disabled: bool) -> Result<()> {
+    edit(|doc| {
+        doc["annotations_disabled"] = toml_edit::value(disabled);
+        Ok(())
+    })
+}
+
+#[cfg(windows)]
+pub fn save_audio_exclusions(exclusions: &[String]) -> Result<()> {
+    edit(|doc| {
+        let entries: toml_edit::Array = exclusions.iter().map(String::as_str).collect();
+        doc["audio_exclusions"] = toml_edit::value(entries);
+        Ok(())
+    })
+}
+
 pub fn save_lock_on_end(on: bool) -> Result<()> {
     edit(|doc| {
         put_lock_on_end(doc, on);

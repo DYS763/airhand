@@ -569,4 +569,10 @@
     <string name="pen_green">绿色 %1$d</string>
     <string name="pen_blue">蓝色 %1$d</string>
     <string name="pen_apply">使用颜色</string>
+    <string name="forward_mouse">转发鼠标和触控</string>
+    <string name="forward_mouse_desc">将本机的鼠标及触控操作发送给被控端</string>
+    <string name="forward_keyboard">转发键盘</string>
+    <string name="forward_keyboard_desc">将本机的按键和输入文字发送给被控端</string>
+    <string name="input_denied_by_host">被控端未授权</string>
+    <string name="pen_disabled_by_host">被控端已关闭批注</string>
 </resources>

@@ -21,7 +21,8 @@ use airhand_link::host::{
 };
 use airhand_proto::MAX_STREAMS;
 use airhand_proto::session::{
-    DisplayInfo, HostHello, HostMsg, MicState, Notice, QualitySettings, StreamView, stricter_short,
+    DisplayInfo, HostHello, HostMsg, InputPermissions, MicState, Notice, QualitySettings,
+    StreamView, stricter_short,
 };
 use anyhow::Result;
 use bytes::Bytes;
@@ -35,7 +36,7 @@ use super::audio::{self, AudioSubscription};
 use super::capture;
 use super::cursor::SharedCursor;
 use super::ending;
-use super::gate::DesktopGate;
+use super::gate::{DesktopGate, Policies};
 use super::input::InjectorThread;
 use super::mic::{self, MicInput, MicLease};
 use super::pipeline::{self, Pipeline};
@@ -182,7 +183,8 @@ pub async fn run(inc: Incoming, gate: Arc<DesktopGate>) -> Result<()> {
         VIDEO_QUEUE,
         audio::QUEUE,
         |admitted, senders| {
-            let mut desktop = Desktop::new(session_id, senders, slot);
+            let mut desktop =
+                Desktop::new(session_id, senders, slot, gate.policies(), admitted.key);
             desktop.identity = Some((gate.clone(), ip, admitted.clone()));
             desktop
         },
@@ -221,6 +223,11 @@ struct Desktop {
     /// 注入输入的线程：注入可能很慢（X11 上输入文字），会话的任务不等它
     injector: InjectorThread,
     view_only: bool,
+    policies: watch::Receiver<Policies>,
+    controller_key: airhand_proto::handshake::PublicKey,
+    input_permissions: InputPermissions,
+    #[cfg(windows)]
+    annotations_disabled: bool,
     #[cfg(windows)]
     annotations: Option<Annotations>,
     sound: Option<AudioSubscription>,
@@ -295,6 +302,7 @@ impl Mic {
 
 /// 会话开始之后定时要做的事
 enum Tick {
+    Policy,
     Clipboard,
     /// 声音采集打不开（`Some`）/ 恢复了
     Audio(Option<String>),
@@ -312,7 +320,18 @@ enum Tick {
 }
 
 impl Desktop {
-    fn new(session_id: u64, senders: Senders, presence: ending::Slot) -> Self {
+    fn new(
+        session_id: u64,
+        senders: Senders,
+        presence: ending::Slot,
+        mut policies: watch::Receiver<Policies>,
+        controller_key: airhand_proto::handshake::PublicKey,
+    ) -> Self {
+        let policy = policies.borrow_and_update();
+        let input_permissions = policy.input(&controller_key);
+        #[cfg(windows)]
+        let annotations_disabled = policy.annotations_disabled;
+        drop(policy);
         let screens = virtual_display::join(session_id);
         Self {
             session_id,
@@ -328,6 +347,11 @@ impl Desktop {
             pipelines: (0..MAX_STREAMS).map(|_| None).collect(),
             injector: InjectorThread::new(),
             view_only: false,
+            policies,
+            controller_key,
+            input_permissions,
+            #[cfg(windows)]
+            annotations_disabled,
             #[cfg(windows)]
             annotations: None,
             sound: None,
@@ -364,8 +388,78 @@ impl Desktop {
         }
     }
 
+    async fn apply_policy(&mut self) -> Result<()> {
+        let (input, annotations_disabled) = {
+            let policy = self.policies.borrow_and_update();
+            (
+                policy.input(&self.controller_key),
+                policy.annotations_disabled,
+            )
+        };
+        #[cfg(not(windows))]
+        let _ = annotations_disabled;
+
+        let was_watching = self.watching();
+        let previous = std::mem::replace(&mut self.input_permissions, input);
+        if previous != input {
+            self.update_watching(was_watching).await;
+            if !self.watching()
+                && ((previous.mouse && !input.mouse) || (previous.keyboard && !input.keyboard))
+            {
+                self.injector.suspend().await;
+            }
+            self.out.send(&HostMsg::InputPermissions(input))?;
+        }
+
+        #[cfg(windows)]
+        {
+            let changed = self.annotations_disabled != annotations_disabled;
+            self.annotations_disabled = annotations_disabled;
+            if changed || was_watching != self.watching() {
+                self.sync_annotations().await?;
+            }
+        }
+        Ok(())
+    }
+
+    fn watching(&self) -> bool {
+        self.view_only || (!self.input_permissions.mouse && !self.input_permissions.keyboard)
+    }
+
+    async fn update_watching(&mut self, was_watching: bool) {
+        let watching = self.watching();
+        if was_watching == watching {
+            return;
+        }
+        if let Some(files) = &self.files {
+            files.set_paused(watching);
+        }
+        if watching {
+            if self.privacy_at_start {
+                self.screens.set_privacy(false);
+                self.privacy_at_start = false;
+            }
+            self.mic.wanted = false;
+            self.mic.lease = None;
+            self.injector.suspend().await;
+            self.presence.view_only();
+        } else {
+            self.presence.confirmed(self.session_id);
+        }
+    }
+
     #[cfg(windows)]
-    async fn start_annotations(&mut self) -> Result<()> {
+    async fn sync_annotations(&mut self) -> Result<()> {
+        if !self.watching() {
+            return self.stop_annotations(None);
+        }
+        if self.annotations_disabled {
+            self.annotations = None;
+            return self.send_annotation_status(Err("disabledByHost".into()));
+        }
+        if self.annotations.is_some() {
+            return Ok(());
+        }
         let status = match Annotations::start().await {
             Ok(mut annotations) => {
                 let status = annotations.status();
@@ -379,6 +473,11 @@ impl Desktop {
             }
         };
         self.send_annotation_status(status)
+    }
+
+    #[cfg(windows)]
+    fn remote_annotations_disabled(&self) -> bool {
+        self.policies.borrow().annotations_disabled
     }
 
     #[cfg(windows)]
@@ -577,9 +676,9 @@ impl Platform for Desktop {
         self._awake = Some(power::keep_awake());
         self.view_only = cfg!(windows) && start.view_only;
         if let Some(files) = &self.files {
-            files.set_paused(self.view_only);
+            files.set_paused(self.watching());
         }
-        self.privacy_at_start = start.privacy && !self.view_only;
+        self.privacy_at_start = start.privacy && !self.watching();
         let dark = self.privacy_at_start && cfg!(windows);
         if !dark {
             power::wake_display();
@@ -634,15 +733,15 @@ impl Platform for Desktop {
             // 每个显示器一路：采集、编码各是各的（硬件编码器同时开不了那么多时自己退回软件编码）
             streams: MAX_STREAMS,
         }))?;
+        self.out
+            .send(&HostMsg::InputPermissions(self.input_permissions))?;
         if cfg!(windows) {
             self.out.send(&HostMsg::ViewOnly {
                 enabled: self.view_only,
             })?;
         }
         #[cfg(windows)]
-        if self.view_only {
-            self.start_annotations().await?;
-        }
+        self.sync_annotations().await?;
         if self.displays.is_empty() {
             self.out.send(&notice(Notice::NoDisplays))?;
         }
@@ -676,7 +775,7 @@ impl Platform for Desktop {
         if let Some((gate, ip, admitted)) = self.identity.take() {
             gate.admitted(self.session_id, ip, &admitted);
         }
-        if !self.view_only {
+        if !self.watching() {
             self.presence.confirmed(self.session_id);
         }
         if self.privacy_at_start {
@@ -689,7 +788,10 @@ impl Platform for Desktop {
     }
 
     async fn request(&mut self, req: Request) -> Result<()> {
-        if self.view_only
+        if self.policies.has_changed().unwrap_or(false) {
+            self.apply_policy().await?;
+        }
+        if self.watching()
             && matches!(
                 &req,
                 Request::Input(_)
@@ -704,7 +806,8 @@ impl Platform for Desktop {
         match req {
             Request::Annotation { op, bounds } => {
                 #[cfg(windows)]
-                if self.view_only
+                if self.watching()
+                    && !self.remote_annotations_disabled()
                     && let Some(overlay) = &self.annotations
                 {
                     let display = if let Some(name) = op.display() {
@@ -731,37 +834,22 @@ impl Platform for Desktop {
             }
             Request::ViewOnly(enabled) => {
                 if cfg!(windows) {
-                    if self.view_only != enabled {
-                        self.view_only = enabled;
-                        if let Some(files) = &self.files {
-                            files.set_paused(enabled);
-                        }
-                        if enabled {
-                            if self.privacy_at_start {
-                                self.screens.set_privacy(false);
-                                self.privacy_at_start = false;
-                            }
-                            self.mic.wanted = false;
-                            self.mic.lease = None;
-                            self.injector.suspend().await;
-                            #[cfg(windows)]
-                            self.presence.view_only();
-                        } else {
-                            self.presence.confirmed(self.session_id);
-                        }
-                    }
+                    let was_watching = self.watching();
+                    self.view_only = enabled;
+                    self.update_watching(was_watching).await;
                     self.out.send(&HostMsg::ViewOnly { enabled })?;
                 }
                 #[cfg(windows)]
-                if enabled && self.annotations.is_none() {
-                    self.start_annotations().await?;
-                } else if !enabled {
-                    self.stop_annotations(None)?;
-                }
+                self.sync_annotations().await?;
             }
             // 晚到太久的输入已经换成了"释放所有按键"。交给注入线程就返回：在这里等它注入完的话，
             // 这期间 Pong、画面的确认、本机用户的断开都处理不了（见 input::thread）
-            Request::Input(events) => {
+            Request::Input(mut events) => {
+                let input = self.policies.borrow().input(&self.controller_key);
+                events.retain(|event| input.allows(event));
+                if events.is_empty() {
+                    return Ok(());
+                }
                 let displays = self.stream_displays();
                 self.injector.handle(events, &displays);
             }
@@ -823,6 +911,7 @@ impl Platform for Desktop {
     }
 
     async fn next_event(&mut self) -> Tick {
+        let clipboard_enabled = !self.watching();
         let annotation_availability = async {
             #[cfg(windows)]
             if let Some(active) = &mut self.annotations {
@@ -831,8 +920,9 @@ impl Platform for Desktop {
             std::future::pending().await
         };
         tokio::select! {
+            _ = self.policies.changed() => Tick::Policy,
             status = annotation_availability => Tick::AnnotationAvailability(status),
-            _ = self.clip_tick.tick(), if !self.view_only => Tick::Clipboard,
+            _ = self.clip_tick.tick(), if clipboard_enabled => Tick::Clipboard,
             // 声音采集打不开 / 恢复了（只在控制端开着声音时）
             failure = audio_failure(&mut self.sound) => Tick::Audio(failure),
             _ = self.permission_tick.tick() => Tick::Permissions,
@@ -851,6 +941,7 @@ impl Platform for Desktop {
     async fn event(&mut self, tick: Tick) -> Result<()> {
         let session_id = self.session_id;
         match tick {
+            Tick::Policy => self.apply_policy().await?,
             Tick::Clipboard => match self.clip.poll() {
                 // 走大块通道：1 MiB 的剪贴板不挡控制消息。网络慢、前面排满了就丢掉这一次
                 Some(Clip::Text(text)) => {

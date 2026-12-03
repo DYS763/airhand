@@ -576,4 +576,10 @@
     <string name="pen_green">Green %1$d</string>
     <string name="pen_blue">Blue %1$d</string>
     <string name="pen_apply">Use color</string>
+    <string name="forward_mouse">Forward mouse and touch</string>
+    <string name="forward_mouse_desc">Send mouse and touch input from this device</string>
+    <string name="forward_keyboard">Forward keyboard</string>
+    <string name="forward_keyboard_desc">Send keystrokes and typed text from this device</string>
+    <string name="input_denied_by_host">Disabled by the host</string>
+    <string name="pen_disabled_by_host">The host has disabled annotations</string>
 </resources>

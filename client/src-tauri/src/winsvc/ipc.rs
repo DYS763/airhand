@@ -96,6 +96,18 @@ pub enum ToAgent {
         lang: crate::i18n::Lang,
     },
     /// 托盘菜单里的"结束远程后锁屏"（见 `crate::host::ending`）：写进 config.toml，马上生效
+    SetInput {
+        session_id: u64,
+        setting: crate::host::gate::InputSetting,
+        on: bool,
+    },
+    SetAnnotationsDisabled {
+        disabled: bool,
+    },
+    ChangeAudioExclusions {
+        add: Vec<String>,
+        remove: Option<String>,
+    },
     SetLockOnEnd {
         on: bool,
     },
@@ -290,6 +302,25 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) {
                 Ok(Err(e)) => warn!("can't save the UI language: {e:#}"),
                 Err(e) => warn!("can't save the UI language: {e}"),
             }
+        }
+        ToAgent::SetInput {
+            session_id,
+            setting,
+            on,
+        } => {
+            agent.gate.set_input(session_id, setting, on);
+        }
+        ToAgent::SetAnnotationsDisabled { disabled } => {
+            let gate = agent.gate.clone();
+            let _ =
+                tokio::task::spawn_blocking(move || gate.set_annotations_disabled(disabled)).await;
+        }
+        ToAgent::ChangeAudioExclusions { add, remove } => {
+            let hub = hub.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                crate::host::change_audio_exclusions(&hub, add, remove)
+            })
+            .await;
         }
         ToAgent::SetLockOnEnd { on } => {
             let hub = hub.clone();

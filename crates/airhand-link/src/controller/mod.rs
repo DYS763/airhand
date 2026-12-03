@@ -711,9 +711,6 @@ impl ControllerService {
         if s.view_only && matches!(msg, ControllerMsg::Privacy { .. }) {
             return Ok(());
         }
-        if !s.view_only && matches!(msg, ControllerMsg::Annotation { .. }) {
-            return Ok(());
-        }
         s.tx.send(msg)
     }
 

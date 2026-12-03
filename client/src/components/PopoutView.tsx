@@ -62,7 +62,7 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
         <span className="popout-stats">
           {live ? `${Math.round(st.fps)} fps · ${rtt != null ? rtt : "—"} ms` : sessionStateText(s)}
         </span>
-        {s.viewOnly && <span className="popout-stats">{t("session.viewOnly")}</span>}
+        {s.watching && <span className="popout-stats">{t("session.viewOnly")}</span>}
         <AnnotationTools session={s} />
         <button
           className={`tb-btn icon ${fullscreen ? "on" : ""}`}

@@ -77,11 +77,11 @@ export function AnnotationTools({ session }: { session: RemoteSession }) {
   }, [canAnnotate, session]);
 
   if (!canAnnotate) {
-    if (!session.viewOnlySupported || !session.viewOnly || session.viewOnlyPending
+    if (!session.viewOnlySupported || !session.annotationMode || session.viewOnlyPending
       || session.state !== "live" || session.annotationAvailable !== false) return null;
     return (
       <span className="tb-btn" role="status" title={session.annotationDetail ?? undefined}>
-        {t("session.annotationUnavailable")}
+        {t(session.annotationDetail === "disabledByHost" ? "session.annotationDisabledByHost" : "session.annotationUnavailable")}
       </span>
     );
   }

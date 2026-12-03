@@ -339,6 +339,7 @@ export type SystemAction =
 
 export type SessionEvent =
   | { type: "viewOnly"; enabled: boolean }
+  | { type: "inputPermissions"; mouse: boolean; keyboard: boolean }
   | { type: "annotationReady"; available: boolean; detail?: string }
   | {
       type: "hello";

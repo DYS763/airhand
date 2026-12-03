@@ -5,7 +5,11 @@
 //!   [`airhand_link::host::pairing`]；这里只管保存到哪里、托盘里显示什么；
 //! * 更换控制码时配对码也换一个、配对过的控制端全部忘掉（见 [`DesktopGate::reset`]）。
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use airhand_proto::session::InputPermissions;
+use tokio::sync::watch;
 
 use airhand_link::host::{Admitted, Gate, Pairing, PairingState, PairingStore};
 use airhand_link::secure::{Identity, PairingAttempt, hex};
@@ -19,6 +23,27 @@ pub struct DesktopGate {
     identity: Identity,
     pairing: Pairing,
     hub: StatusHub,
+    policy: watch::Sender<Policies>,
+    policy_updates: Mutex<()>,
+}
+
+pub(super) struct Policies {
+    inputs: HashMap<PublicKey, InputPermissions>,
+    pub annotations_disabled: bool,
+}
+
+impl Policies {
+    pub fn input(&self, key: &PublicKey) -> InputPermissions {
+        self.inputs.get(key).copied().unwrap_or_default()
+    }
+}
+
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum InputSetting {
+    Mouse,
+    Keyboard,
+    ViewOnly,
 }
 
 /// 配对状态写进 config.toml，托盘里显示配对码、暂停了没有、配对过几个
@@ -67,10 +92,19 @@ impl DesktopGate {
         let state = pairing.state();
         info!(key = %hex(identity.public()), paired = state.paired.len(), "host identity loaded");
         publish(&hub, &state);
+        let annotations_disabled = config::settings().annotations_disabled;
+        if cfg!(windows) {
+            hub.send_modify(|s| s.host.annotations_disabled = Some(annotations_disabled));
+        }
         Arc::new(Self {
             identity,
             pairing,
             hub,
+            policy: watch::Sender::new(Policies {
+                inputs: HashMap::new(),
+                annotations_disabled,
+            }),
+            policy_updates: Mutex::new(()),
         })
     }
 
@@ -89,8 +123,66 @@ impl DesktopGate {
         self.pairing.reset();
     }
 
+    pub(super) fn policies(&self) -> watch::Receiver<Policies> {
+        self.policy.subscribe()
+    }
+
+    pub fn set_input(&self, session_id: u64, setting: InputSetting, on: bool) {
+        let _update = self.policy_updates.lock().unwrap();
+        let Some(key) = self
+            .hub
+            .borrow()
+            .host
+            .controllers
+            .iter()
+            .find(|c| c.session_id == session_id)
+            .map(|c| c.key)
+        else {
+            return;
+        };
+        let mut input = self.policy.borrow().input(&key);
+        match setting {
+            InputSetting::Mouse => input.mouse = on,
+            InputSetting::Keyboard => input.keyboard = on,
+            InputSetting::ViewOnly => {
+                input = InputPermissions {
+                    mouse: !on,
+                    keyboard: !on,
+                }
+            }
+        }
+        self.policy.send_modify(|p| {
+            if input == InputPermissions::default() {
+                p.inputs.remove(&key);
+            } else {
+                p.inputs.insert(key, input);
+            }
+        });
+        self.hub.send_modify(|s| {
+            for c in s.host.controllers.iter_mut().filter(|c| c.key == key) {
+                c.input = Some(input);
+            }
+        });
+    }
+
+    #[cfg(windows)]
+    pub fn set_annotations_disabled(&self, disabled: bool) {
+        let _update = self.policy_updates.lock().unwrap();
+        match config::save_annotations_disabled(disabled) {
+            Ok(()) => {
+                self.policy
+                    .send_modify(|p| p.annotations_disabled = disabled);
+                self.hub
+                    .send_modify(|s| s.host.annotations_disabled = Some(disabled));
+            }
+            Err(e) => warn!("can't save annotation settings: {e:#}"),
+        }
+    }
+
     /// 会话已经通过认证并开始：只显示加密握手中确认过的名称。服务器的 Incoming 不发布到列表。
     pub fn admitted(&self, session_id: u64, ip: std::net::IpAddr, a: &Admitted) {
+        let _update = self.policy_updates.lock().unwrap();
+        let input = self.policy.borrow().input(&a.key);
         self.hub.send_modify(|s| {
             s.host.controllers.push(crate::status::Controller {
                 session_id,
@@ -99,6 +191,8 @@ impl DesktopGate {
                     ip,
                 },
                 safety: Some(a.safety.clone()),
+                input: Some(input),
+                key: a.key,
             });
         });
     }
@@ -182,6 +276,43 @@ mod tests {
         gate.new_pairing_code();
         assert!(!hub.borrow().host.pairing_locked);
         assert_ne!(hub.borrow().host.pairing.as_deref(), Some(code.as_str()));
+    }
+
+    #[test]
+    fn input_permissions_follow_the_controller_identity_across_sessions() {
+        let hub = crate::status::new_hub();
+        let gate = DesktopGate::load(hub.clone());
+        let mut controller = Admitted {
+            key: *Identity::generate().public(),
+            name: "controller".into(),
+            os: "test".into(),
+            safety: String::new(),
+            admission: airhand_link::secure::Admission::Known,
+            settings: Default::default(),
+            audio: false,
+            view: Vec::new(),
+            privacy: false,
+            view_only: false,
+        };
+        let ip = std::net::Ipv4Addr::LOCALHOST.into();
+        gate.admitted(10, ip, &controller);
+        gate.set_input(10, InputSetting::Mouse, false);
+        hub.send_modify(|status| status.host.controllers.clear());
+        gate.admitted(11, ip, &controller);
+        controller.key = *Identity::generate().public();
+        gate.admitted(12, ip, &controller);
+        let status = hub.borrow();
+        assert_eq!(
+            status.host.controllers[0].input,
+            Some(InputPermissions {
+                mouse: false,
+                keyboard: true
+            }),
+        );
+        assert_eq!(
+            status.host.controllers[1].input,
+            Some(InputPermissions::default())
+        );
     }
 
     /// 托盘里的配对过几个跟着变；更换控制码时全部忘掉

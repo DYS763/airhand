@@ -102,7 +102,7 @@ const combosFor = (platform: Platform | null, os: string) => {
   return os === "" || /windows/i.test(os) ? WINDOWS_COMBOS : /^macos/i.test(os) ? MAC_COMBOS : LINUX_COMBOS;
 };
 
-type Menu = null | "quality" | "mouse" | "scale" | "keys" | "display" | "clipboard" | "audio" | "mic" | "privacy" | "sessions";
+type Menu = null | "input" | "quality" | "mouse" | "scale" | "keys" | "display" | "clipboard" | "audio" | "mic" | "privacy" | "sessions";
 
 /** 鼠标模式的图标（工具栏的鼠标按钮显示现在的） */
 const MOUSE_ICONS: Record<MouseMode, typeof IconMouse> = { auto: IconMouse, desktop: IconPointer, game: IconGamepad };
@@ -400,10 +400,10 @@ export function SessionView({ s }: { s: RemoteSession }) {
 
           {(s.viewOnlySupported || s.viewOnly) && (
             <button
-              className={`tb-btn ${s.viewOnly ? "on" : ""}`}
-              aria-pressed={s.viewOnly}
-              disabled={s.viewOnlyPending || !live}
-              title={t(s.viewOnly ? "session.resumeControl" : "session.viewOnly")}
+              className={`tb-btn ${s.watching ? "on" : ""}`}
+              aria-pressed={s.watching}
+              disabled={s.hostWatching || s.viewOnlyPending || !live}
+              title={t(s.hostWatching ? "session.inputDenied" : s.viewOnly ? "session.resumeControl" : "session.viewOnly")}
               onClick={() => {
                 setMenu(null);
                 s.setViewOnly(!s.viewOnly);
@@ -412,8 +412,28 @@ export function SessionView({ s }: { s: RemoteSession }) {
               {t(s.viewOnlyPending ? "session.switchingViewOnly" : "session.viewOnly")}
             </button>
           )}
+          <div className="menu-anchor">
+            <button type="button" className={`tb-btn ${menu === "input" ? "on" : ""}`}
+              onClick={() => toggleMenu("input")} aria-expanded={menu === "input"}>
+              {t("session.input")}
+            </button>
+            {menu === "input" && (
+              <Dropdown onClose={closeMenu}>
+                {(["mouse", "keyboard"] as const).map((device) => (
+                  <label className="dd-item" key={device}>
+                    <span>
+                      {t(device === "mouse" ? "session.forwardMouse" : "session.forwardKeyboard")}
+                      {!s.hostInput[device] && <small className="muted"> · {t("session.inputDenied")}</small>}
+                    </span>
+                    <input type="checkbox" checked={s.localInput[device]}
+                      onChange={(e) => s.setLocalInput(device, e.target.checked)} />
+                  </label>
+                ))}
+              </Dropdown>
+            )}
+          </div>
           <AnnotationTools session={s} />
-          {!s.viewOnly && <>
+          {!s.watching && <>
           <div className="menu-anchor">
             <button className={`tb-btn icon ${menu === "keys" ? "on" : ""}`} title={t("session.shortcuts")} onClick={() => toggleMenu("keys")}>
               <IconKeyboard size={17} />
@@ -558,7 +578,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
               </Dropdown>
             )}
           </div>
-          {!s.viewOnly && <>
+          {!s.watching && <>
           {s.micState !== null && s.micState !== "unsupported" && (
             // 支持麦克风转发时才显示，Windows 缺驱动时也能打开开关触发安装
             <div className="menu-anchor">

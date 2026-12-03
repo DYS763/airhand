@@ -102,13 +102,32 @@ class RemoteSession(
     /** 被控端的提示，按类别（capture / audio / permissions / other）各保留一条 */
     val notices = MutableStateFlow<Map<String, Notice>>(emptyMap())
     val videoSize = MutableStateFlow<Pair<Int, Int>?>(null)
+    internal data class InputAccess(
+        val mouse: Boolean = true,
+        val keyboard: Boolean = true,
+        val hostMouse: Boolean = true,
+        val hostKeyboard: Boolean = true,
+    ) {
+        val effectiveMouse get() = mouse && hostMouse
+        val effectiveKeyboard get() = keyboard && hostKeyboard
+
+        fun allows(event: Any): Boolean = when ((event as? JSONObject)?.optString("type")) {
+            "mouseMove", "mouseDelta", "mouseButton", "wheel", "touch" -> effectiveMouse
+            "key", "text", "system" -> effectiveKeyboard
+            "releaseAll" -> true
+            else -> false
+        }
+    }
+
+    private val _inputAccess = MutableStateFlow(InputAccess())
+    internal val inputAccess = _inputAccess.asStateFlow()
     private val viewingLock = Any()
     private val _viewing = MutableStateFlow(ViewingMode())
     internal val viewing = _viewing.asStateFlow()
     private val _annotationScreen = MutableStateFlow(AnnotationScreen())
     internal val annotationScreen = _annotationScreen.asStateFlow()
     @Volatile private var viewingWanted = false
-    private val controlsBlocked get() = viewOnly || viewingWanted || _viewing.value.inputBlocked
+    private val controlsBlocked get() = viewOnly || viewingWanted || _viewing.value.let { it.inputBlocked || it.hostWatching }
     val cursor = MutableStateFlow(CursorState())
     val audioOn = MutableStateFlow(app.settings.value.audio)
     val avSyncOn = MutableStateFlow(app.settings.value.avSync)
@@ -216,7 +235,15 @@ class RemoteSession(
     private var audioToken = 0L
     private val sender = InputSender { events ->
         synchronized(viewingLock) {
-            if (!controlsBlocked && _phase.value == Phase.Live) command { Commands.input(it, events) }
+            if (!controlsBlocked && _phase.value == Phase.Live) {
+                val access = _inputAccess.value
+                val filtered = JSONArray()
+                for (i in 0 until events.length()) {
+                    val event = events.get(i)
+                    if (access.allows(event)) filtered.put(event)
+                }
+                if (filtered.length() > 0) command { Commands.input(it, filtered) }
+            }
         }
     }
 
@@ -572,10 +599,25 @@ class RemoteSession(
                 _viewing.value = mode.confirmed(enabled)
                 if (mode.pending == null || mode.pending == enabled) viewingWanted = enabled
             }
+            "inputPermissions" -> synchronized(viewingLock) {
+                val mouse = e.optBoolean("mouse", true)
+                val keyboard = e.optBoolean("keyboard", true)
+                updateInputAccess(_inputAccess.value.copy(hostMouse = mouse, hostKeyboard = keyboard))
+                val mode = _viewing.value
+                if (mode.hostWatching != (!mouse && !keyboard)) {
+                    _viewing.value = mode.copy(
+                        hostWatching = !mouse && !keyboard,
+                        annotationReady = mode.annotationReady.takeIf { mode.confirmed == true },
+                        revision = mode.revision + 1,
+                    )
+                }
+            }
             "annotationReady" -> if (!viewOnly && os == OsKind.WINDOWS) synchronized(viewingLock) {
                 val available = e.optBoolean("available")
-                e.optStringOrNull("detail")?.let { Log.w(TAG, "Windows annotations: $it") }
-                _viewing.value = _viewing.value.availability(available)
+                val detail = e.optStringOrNull("detail")
+                val disabled = detail == "disabledByHost"
+                if (detail != null && !disabled) Log.w(TAG, "Windows annotations: $detail")
+                _viewing.value = _viewing.value.availability(available, disabled)
             }
             "privacy" -> {
                 val s = PrivacyState.fromWire(e.optStringOrNull("state"))
@@ -594,7 +636,9 @@ class RemoteSession(
         currentDisplay.value = index
     }
 
-    private fun resetViewing() {
+    private fun resetViewing() = synchronized(viewingLock) {
+        sender.discard()
+        _inputAccess.value = _inputAccess.value.copy(hostMouse = true, hostKeyboard = true)
         _viewing.value = ViewingMode(revision = _viewing.value.revision + 1)
         _annotationScreen.value = AnnotationScreen()
     }
@@ -708,8 +752,27 @@ class RemoteSession(
     }
 
     /** 输入事件（触控、键盘）。`now=false` 的会和后面的鼠标移动合并 */
-    fun input(events: List<Any>, now: Boolean = true) {
-        if (!controlsBlocked && _phase.value == Phase.Live) sender.send(events, now)
+    fun input(events: List<Any>, now: Boolean = true) = synchronized(viewingLock) {
+        if (!controlsBlocked && _phase.value == Phase.Live) {
+            sender.send(events.filter(_inputAccess.value::allows), now)
+        }
+    }
+
+    internal fun setInputForwarding(mouse: Boolean, on: Boolean) = synchronized(viewingLock) {
+        val access = _inputAccess.value
+        updateInputAccess(if (mouse) access.copy(mouse = on) else access.copy(keyboard = on))
+    }
+
+    private fun updateInputAccess(next: InputAccess) {
+        val previous = _inputAccess.value
+        _inputAccess.value = next
+        if ((previous.effectiveMouse && !next.effectiveMouse) ||
+            (previous.effectiveKeyboard && !next.effectiveKeyboard)
+        ) {
+            if (!next.effectiveMouse) mouseLock.value = false
+            sender.discard()
+            input(listOf(Input.releaseAll()))
+        }
     }
 
     fun setQuality(q: Quality) {
@@ -758,7 +821,7 @@ class RemoteSession(
         synchronized(viewingLock) {
             val prior = _annotationScreen.value
             if (prior.switching || displays.value.none { it.index == index }) return
-            val switching = _viewing.value.confirmed == true && index != currentDisplay.value
+            val switching = _viewing.value.annotationMode && index != currentDisplay.value
             if (switching) _annotationScreen.value = prior.copy(switching = true)
             if (!command { Commands.display(it, index) } && switching) _annotationScreen.value = prior
         }

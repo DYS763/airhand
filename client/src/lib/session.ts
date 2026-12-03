@@ -158,6 +158,8 @@ export class RemoteSession {
   zoom = 1;
   /** 双向同步剪贴板文本 */
   clipboardSync = true;
+  hostInput = { mouse: true, keyboard: true };
+  localInput = { mouse: true, keyboard: true };
   viewOnlySupported = false;
   viewOnlyPending = false;
   private viewOnlyActive = false;
@@ -195,8 +197,20 @@ export class RemoteSession {
     return [...this.diagnosticEvents, summary].join("\n") + "\n";
   }
 
+  get hostWatching() {
+    return !this.hostInput.mouse && !this.hostInput.keyboard;
+  }
+
+  get watching() {
+    return this.viewOnly || this.hostWatching;
+  }
+
+  get annotationMode() {
+    return this.viewOnlyActive || this.hostWatching;
+  }
+
   get canAnnotate() {
-    return this.viewOnlySupported && this.viewOnlyActive && !this.viewOnlyPending &&
+    return this.viewOnlySupported && this.annotationMode && !this.viewOnlyPending &&
       this.annotationAvailable === true && this.state === "live";
   }
   get annotationTool() { return this.annotations.tool; }
@@ -462,11 +476,23 @@ export class RemoteSession {
       screen,
       () => this.sid !== null && !this.disposed,
       (events) => {
-        if (this.sid !== null && !this.viewOnly) this.command({ cmd: "input", sid: this.sid, events });
+        if (this.sid === null || this.viewOnly) return;
+        const filtered = events.filter((event) => {
+          switch (event.type) {
+            case "key":
+            case "text":
+            case "system": return this.inputEnabled("keyboard");
+            case "releaseAll": return true;
+            default: return this.inputEnabled("mouse");
+          }
+        });
+        if (filtered.length) this.command({ cmd: "input", sid: this.sid, events: filtered });
       },
       locate,
     );
     // 鼠标切换了绝对 / 相对、锁定了 / 解除了：本机指针显示与否、工具栏的状态跟着变
+    input.mouseEnabled = this.inputEnabled("mouse");
+    input.keyboardEnabled = this.inputEnabled("keyboard");
     input.onModeChange = () => {
       this.applyCursor();
       this.emit();
@@ -524,6 +550,8 @@ export class RemoteSession {
       if (this.attempt.accepts(gen)) this.onEvent(ev);
     };
     this.hostPlatform = null;
+    this.hostInput = { mouse: true, keyboard: true };
+    this.syncInput();
     this.viewOnlySupported = false;
     this.viewOnlyPending = false;
     this.viewOnlyActive = false;
@@ -809,7 +837,7 @@ export class RemoteSession {
         this.viewOnlyActive = ev.enabled;
         this.viewOnlyPending = false;
         this.viewOnlyWanted = ev.enabled;
-        if (!ev.enabled) {
+        if (!this.annotationMode) {
           this.annotationAvailable = null;
           this.annotationDetail = null;
           this.annotations.reset();
@@ -822,8 +850,25 @@ export class RemoteSession {
         if (ev.enabled) this.layoutAnnotations();
         break;
       }
+      case "inputPermissions":
+        const wasHostWatching = this.hostWatching;
+        this.hostInput = { mouse: ev.mouse, keyboard: ev.keyboard };
+        this.syncInput();
+        if (this.hostWatching && !wasHostWatching) {
+          this.remoteFiles = null;
+          this.syncMic();
+        } else if (wasHostWatching && !this.hostWatching && !this.viewOnly && this.sid !== null) {
+          this.command({ cmd: "clipboardSync", sid: this.sid, enabled: this.clipboardSync });
+          this.syncMic();
+        }
+        if (!this.annotationMode) {
+          this.annotationAvailable = null;
+          this.annotationDetail = null;
+          this.annotations.reset();
+        }
+        break;
       case "annotationReady":
-        if (!this.viewOnlyActive) return;
+        if (!this.annotationMode) return;
         this.annotationAvailable = ev.available;
         this.annotationDetail = ev.available ? null : ev.detail ?? null;
         this.recordDiagnostic("annotationReady", { available: ev.available, detail: this.annotationDetail });
@@ -838,7 +883,7 @@ export class RemoteSession {
         this.privacyWanted = ev.state === "on" || ev.state === "starting";
         break;
       case "clipboardFiles":
-        if (!this.viewOnly) this.remoteFiles = { clip: ev.clip, items: ev.items };
+        if (!this.watching) this.remoteFiles = { clip: ev.clip, items: ev.items };
         break;
       case "fileError":
         this.notice = { kind: "fileError", name: ev.name, error: ev.error };
@@ -978,7 +1023,7 @@ export class RemoteSession {
 
   /** 一个画面上的本机指针：`input` 是这个画面上的鼠标，`scaleOf` 量出对方的一个物理像素在这里是几个 CSS 像素 */
   private cursorFor(input: RemoteInput, scaleOf: () => number): string {
-    if (this.viewOnly) return "default";
+    if (this.viewOnly || input.mouseEnabled === false) return "default";
     // 游戏模式：光标在画面里（对方画的），本机指针锁定着不显示；没锁定时显示一个普通的指针，好去点画面、点工具栏
     if (input.mode === "game") return input.relative ? "none" : "default";
     // 发相对移动时本机指针的位置没有意义，不显示；用户按 Esc 解除了锁定、桌面模式下对方隐藏了光标，就显示一个普通的指针
@@ -1424,7 +1469,7 @@ export class RemoteSession {
    * 还没连上时只记下来，连上时在连接选项里告诉对方
    */
   setPrivacy(on: boolean) {
-    if (this.viewOnly) return;
+    if (this.watching) return;
     this.privacyWanted = on;
     if (this.sid !== null && this.privacyState !== null) {
       this.command({ cmd: "privacy", sid: this.sid, on });
@@ -1445,7 +1490,7 @@ export class RemoteSession {
    */
   private syncMic() {
     const want =
-      this.micEnabled && this.foreground && this.sid !== null && !this.disposed && !this.viewOnly
+      this.micEnabled && this.foreground && this.sid !== null && !this.disposed && !this.watching
       && this.micState !== null && this.micState !== "unsupported";
     if (want !== this.micOn && this.sid !== null) this.command({ cmd: "mic", sid: this.sid, enabled: want });
     this.micOn = want;
@@ -1509,6 +1554,29 @@ export class RemoteSession {
     this.audioError = null;
     if (shown) this.notice = null;
     this.emit();
+  }
+
+  inputEnabled(device: "mouse" | "keyboard") {
+    return this.hostInput[device] && this.localInput[device];
+  }
+
+  setLocalInput(device: "mouse" | "keyboard", enabled: boolean) {
+    this.localInput = { ...this.localInput, [device]: enabled };
+    this.syncInput();
+    this.emit();
+  }
+
+  private syncInput() {
+    const mouse = this.inputEnabled("mouse");
+    const keyboard = this.inputEnabled("keyboard");
+    for (const input of this.inputs) {
+      const revoked = (input.mouseEnabled && !mouse) || (input.keyboardEnabled && !keyboard);
+      input.mouseEnabled = mouse;
+      input.keyboardEnabled = keyboard;
+      if (revoked) input.releaseAll();
+      if (!mouse) input.release();
+    }
+    this.applyCursor();
   }
 
   setInteractive(v: boolean) {
@@ -1733,7 +1801,7 @@ export class RemoteSession {
    * 返回公告了没有
    */
   offerFiles(files: LocalFiles): boolean {
-    if (this.sid === null || !this.clipboardSync || this.viewOnly) return false;
+    if (this.sid === null || !this.clipboardSync || this.watching) return false;
     api.offerFiles(this.sid, files).catch((e) => {
       // 对方的版本旧，不支持剪贴板里的文件
       this.notice = { kind: "filesUnsupported" };
@@ -1746,7 +1814,7 @@ export class RemoteSession {
   /** 把对方复制的文件（remoteFiles）取下来 */
   async downloadRemoteFiles() {
     const offer = this.remoteFiles;
-    if (!offer || this.sid === null || this.download || this.viewOnly) return;
+    if (!offer || this.sid === null || this.download || this.watching) return;
     this.download = { done: 0, total: 0 };
     this.emit();
     let last = 0;
@@ -1826,7 +1894,7 @@ export class RemoteSession {
   /** 本机指针锁定在画面上了 */
   get pointerLocked(): boolean { return this.input.locked; }
   /** 游戏模式下指针没锁定：鼠标不发给对方，点一下画面重新锁定（界面上提示一下） */
-  get gamePaused(): boolean { return this.input.gamePaused; }
+  get gamePaused(): boolean { return this.inputEnabled("mouse") && this.input.gamePaused; }
 
   /** 换鼠标模式（工具栏的鼠标菜单；快捷键 Ctrl+Alt+Shift+M 由 input.ts 处理）。要在点击里调用：游戏模式马上锁定 */
   setMouseMode(mode: MouseMode) {

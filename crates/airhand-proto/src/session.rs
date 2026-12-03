@@ -244,6 +244,42 @@ pub enum HostMsg {
         #[n(1)]
         detail: Option<String>,
     },
+    /// Independent permissions granted by the host for this controller.
+    #[n(17)]
+    InputPermissions(#[n(0)] InputPermissions),
+}
+
+#[derive(Encode, Decode, Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InputPermissions {
+    #[n(0)]
+    pub mouse: bool,
+    #[n(1)]
+    pub keyboard: bool,
+}
+
+impl Default for InputPermissions {
+    fn default() -> Self {
+        Self {
+            mouse: true,
+            keyboard: true,
+        }
+    }
+}
+
+impl InputPermissions {
+    pub fn allows(self, event: &InputEvent) -> bool {
+        match event {
+            InputEvent::MouseMove { .. }
+            | InputEvent::MouseDelta { .. }
+            | InputEvent::MouseButton { .. }
+            | InputEvent::Wheel { .. }
+            | InputEvent::Touch { .. } => self.mouse,
+            InputEvent::Key { .. } | InputEvent::Text { .. } | InputEvent::System { .. } => {
+                self.keyboard
+            }
+            InputEvent::ReleaseAll => true,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -352,7 +388,8 @@ impl HostMsg {
             | HostMsg::Mic { .. }
             | HostMsg::Privacy { .. }
             | HostMsg::ViewOnly { .. }
-            | HostMsg::AnnotationReady { .. } => SessionLane::Control,
+            | HostMsg::AnnotationReady { .. }
+            | HostMsg::InputPermissions(_) => SessionLane::Control,
         }
     }
 }

@@ -115,6 +115,44 @@ impl Hosting {
         }
     }
 
+    fn set_input(&self, session_id: u64, setting: host::gate::InputSetting, on: bool) {
+        match self {
+            Hosting::InProcess(h) => h.gate().set_input(session_id, setting, on),
+            #[cfg(windows)]
+            Hosting::Service(link) => link.send(winsvc::ipc::ToAgent::SetInput {
+                session_id,
+                setting,
+                on,
+            }),
+        }
+    }
+
+    #[cfg(windows)]
+    fn set_annotations_disabled(&self, disabled: bool) {
+        match self {
+            Hosting::InProcess(h) => {
+                let gate = h.gate().clone();
+                std::thread::spawn(move || gate.set_annotations_disabled(disabled));
+            }
+            Hosting::Service(link) => {
+                link.send(winsvc::ipc::ToAgent::SetAnnotationsDisabled { disabled })
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    fn change_audio_exclusions(&self, hub: &StatusHub, add: Vec<String>, remove: Option<String>) {
+        match self {
+            Hosting::InProcess(_) => {
+                let hub = hub.clone();
+                std::thread::spawn(move || host::change_audio_exclusions(&hub, add, remove));
+            }
+            Hosting::Service(link) => {
+                link.send(winsvc::ipc::ToAgent::ChangeAudioExclusions { add, remove })
+            }
+        }
+    }
+
     /// 托盘菜单里切换"结束远程后锁屏"（见 `host::ending`）。`hub`：本进程里的被控端用的状态（就是托盘的）
     fn set_lock_on_end(&self, hub: &StatusHub, on: bool) {
         match self {
@@ -384,7 +422,80 @@ fn on_console_destroyed(app: &AppHandle) {
 }
 
 pub(crate) fn on_menu(app: &AppHandle, id: &str) {
+    if let Some((kind, sid)) = id
+        .strip_prefix("host_input:")
+        .and_then(|id| id.split_once(':'))
+        && let Ok(sid) = sid.parse()
+    {
+        let state = app.state::<AppState>();
+        let input = state
+            .hub
+            .borrow()
+            .host
+            .controllers
+            .iter()
+            .find(|c| c.session_id == sid)
+            .and_then(|c| c.input);
+        if let Some(input) = input {
+            use host::gate::InputSetting;
+            let (setting, on) = match kind {
+                "mouse" => (InputSetting::Mouse, !input.mouse),
+                "keyboard" => (InputSetting::Keyboard, !input.keyboard),
+                "view" => (InputSetting::ViewOnly, input.mouse || input.keyboard),
+                _ => return,
+            };
+            if let Some(h) = &state.services.lock().unwrap().host {
+                h.set_input(sid, setting, on);
+            }
+        }
+        state.hub.send_modify(|_| {});
+        return;
+    }
+    #[cfg(windows)]
+    if let Some(index) = id
+        .strip_prefix("audio_exclusion:")
+        .and_then(|id| id.parse::<usize>().ok())
+    {
+        let state = app.state::<AppState>();
+        let entry = state
+            .hub
+            .borrow()
+            .host
+            .audio_exclusions
+            .as_ref()
+            .and_then(|list| list.get(index))
+            .cloned();
+        if let Some(entry) = entry
+            && let Some(h) = &state.services.lock().unwrap().host
+        {
+            h.change_audio_exclusions(&state.hub, Vec::new(), Some(entry));
+        }
+        return;
+    }
     match id {
+        #[cfg(windows)]
+        "annotations_disabled" => {
+            let state = app.state::<AppState>();
+            let current = state.hub.borrow().host.annotations_disabled;
+            if let (Some(current), Some(h)) = (current, &state.services.lock().unwrap().host) {
+                h.set_annotations_disabled(!current);
+            }
+            state.hub.send_modify(|_| {});
+        }
+        #[cfg(windows)]
+        "audio_exclusion_add" => {
+            let app = app.clone();
+            std::thread::spawn(move || match host::audio::pick_executables() {
+                Ok(add) if !add.is_empty() => {
+                    let state = app.state::<AppState>();
+                    if let Some(h) = &state.services.lock().unwrap().host {
+                        h.change_audio_exclusions(&state.hub, add, None);
+                    }
+                }
+                Ok(_) => {}
+                Err(e) => warn!("can't pick audio exclusions: {e:#}"),
+            });
+        }
         // 也要启动控制端服务，不能只创建窗口
         "console" => open_console(app),
         "lang_zh" => set_lang(app, Lang::Zh),

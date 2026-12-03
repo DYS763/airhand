@@ -11,6 +11,42 @@ pub(crate) mod desktop;
 pub mod encoder;
 pub(crate) mod ending;
 pub mod gate;
+
+#[cfg(windows)]
+pub(crate) fn change_audio_exclusions(hub: &StatusHub, add: Vec<String>, remove: Option<String>) {
+    use std::path::Path;
+
+    let mut current = audio::EXCLUSIONS.write().unwrap();
+    let mut next = current.clone();
+    if let Some(name) = remove {
+        next.retain(|entry| *entry != name);
+    }
+    if audio::supports_exclusions() {
+        for name in add {
+            let path = Path::new(&name);
+            if path.file_name().and_then(|part| part.to_str()) != Some(name.as_str())
+                || !path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+                || name.len() > 255
+                || name.contains(['/', '\\', ':', '\0'])
+                || next.iter().any(|other| other.eq_ignore_ascii_case(&name))
+            {
+                continue;
+            }
+            next.push(name);
+        }
+    }
+    if *current != next {
+        match config::save_audio_exclusions(&next) {
+            Ok(()) => {
+                *current = next;
+                hub.send_modify(|s| s.host.audio_exclusions = Some(current.clone()));
+            }
+            Err(e) => warn!("can't save excluded audio applications: {e:#}"),
+        }
+    }
+}
 mod input;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos;
@@ -199,6 +235,11 @@ impl HostService {
             s.host.prevent_sleep = prevent_sleep;
             changed
         });
+        #[cfg(windows)]
+        {
+            let exclusions = audio::EXCLUSIONS.read().unwrap().clone();
+            hub.send_modify(|s| s.host.audio_exclusions = Some(exclusions));
+        }
         let gate = DesktopGate::load(hub.clone());
         let (cmd, rx) = mpsc::unbounded_channel();
         let task = tauri::async_runtime::spawn(run(hub, gate.clone(), code, rx));

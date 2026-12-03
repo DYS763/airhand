@@ -54,6 +54,10 @@ pub struct HostStatus {
     /// 被控端还没启动，菜单里不显示这一项
     #[serde(default)]
     pub prevent_sleep: Option<bool>,
+    #[serde(default)]
+    pub annotations_disabled: Option<bool>,
+    #[serde(default)]
+    pub audio_exclusions: Option<Vec<String>>,
 }
 
 impl Default for HostStatus {
@@ -67,6 +71,8 @@ impl Default for HostStatus {
             paired: 0,
             lock_on_end: None,
             prevent_sleep: None,
+            annotations_disabled: None,
+            audio_exclusions: None,
         }
     }
 }
@@ -91,6 +97,10 @@ pub struct Controller {
     /// 端到端握手之后才有：安全码（控制端显示的是同一个，见 `airhand_proto::handshake`）
     #[serde(default)]
     pub safety: Option<String>,
+    #[serde(default)]
+    pub input: Option<airhand_proto::session::InputPermissions>,
+    #[serde(skip)]
+    pub key: airhand_proto::handshake::PublicKey,
 }
 
 pub type StatusHub = Arc<watch::Sender<AppStatus>>;

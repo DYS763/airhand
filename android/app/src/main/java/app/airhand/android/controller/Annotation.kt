@@ -35,19 +35,23 @@ internal data class ViewingMode(
     val confirmed: Boolean? = null,
     val pending: Boolean? = null,
     val annotationReady: Boolean? = null,
+    val annotationsDisabledByHost: Boolean = false,
+    val hostWatching: Boolean = false,
     val revision: Long = 0,
 ) {
     val inputBlocked get() = confirmed == true || pending == true
-    val canAnnotate get() = confirmed == true && pending == null && annotationReady == true
+    val annotationMode get() = confirmed == true || hostWatching
+    val canAnnotate get() = annotationMode && pending == null && annotationReady == true
 
     fun confirmed(enabled: Boolean) = copy(
         confirmed = enabled,
         pending = pending?.takeUnless { it == enabled },
-        annotationReady = annotationReady.takeIf { enabled },
+        annotationReady = annotationReady.takeIf { enabled || hostWatching },
         revision = if (enabled != (confirmed == true)) revision + 1 else revision,
     )
 
-    fun availability(available: Boolean) = copy(
+    fun availability(available: Boolean, disabled: Boolean = false) = copy(
+        annotationsDisabledByHost = disabled,
         annotationReady = available,
         revision = if (!available && annotationReady == true) revision + 1 else revision,
     )
