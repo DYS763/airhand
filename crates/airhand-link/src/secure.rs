@@ -1002,6 +1002,7 @@ pub fn controller_intro(
         view,
         privacy,
         mode: SessionMode::Desktop,
+        view_only: false,
     }
 }
 

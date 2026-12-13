@@ -10,6 +10,21 @@ import * as media from "../src/lib/media.ts";
 import { hitTest, layoutTiles, placeDisplays } from "../src/lib/screens.ts";
 import { RemoteInput } from "../src/lib/input.ts";
 
+class SessionAnnotations {
+  tool: string | null = null;
+  color = 0xffdf40;
+  pickFailed = false;
+
+  constructor(_send: (...args: any[]) => void, _pickColor: (...args: any[]) => void) {}
+  reset() { this.tool = null; this.pickFailed = false; }
+  setTool(tool: string | null) { this.tool = tool; }
+  undo() {}
+  clear() {}
+  reconcile() {}
+  layout() {}
+  remove() {}
+}
+
 /** 沙箱里建的对象原型不同，按 JSON 比较 */
 const plain = (v: unknown) => JSON.parse(JSON.stringify(v));
 
@@ -52,7 +67,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any, clipboa
   const calls: any[] = [];
   const timers: (() => void)[] = [];
   const storeState: any = { enhance: "off", decoders: ["h264"] };
-  const sandbox: any = { console, performance, clearTimeout, setTimeout, queueMicrotask, ConnectionAttempt,
+  const sandbox: any = { console, performance, clearTimeout, setTimeout, queueMicrotask, ConnectionAttempt, SessionAnnotations, OS: "win",
     fitSize, stricter, viewMaxShort, renderPlan, media, hitTest, layoutTiles, placeDisplays, RemoteInput, devicePixelRatio: 1,
     codecUsable: () => true, bestCodec: () => "h264",
     store: { get: () => storeState },
@@ -66,6 +81,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any, clipboa
     },
     toProblem: (e: any) => e,
     api: {
+      kind: "desktop",
       connect: (c: any, o: any, _view: any, onEvent: any, clipboard: boolean) => {
         sink = onEvent;
         return connect ? connect(c, o.resume, o, clipboard) : new Promise(res => { resolve = res; });
@@ -73,8 +89,10 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any, clipboa
       command: async (c: any) => {
         calls.push(
           c.cmd === "settings" ? [c.cmd, c.sid, c.settings]
-          : c.cmd === "mic" ? [c.cmd, c.sid, c.enabled]
+          : c.cmd === "mic" || c.cmd === "audio" ? [c.cmd, c.sid, c.enabled]
           : c.cmd === "privacy" || c.cmd === "extend" ? [c.cmd, c.sid, c.on]
+          : c.cmd === "viewOnly" ? [c.cmd, c.sid, c.enabled]
+          : c.cmd === "annotation" ? [c.cmd, c.sid, c.op, plain(c.bounds)]
           : c.cmd === "view" ? [c.cmd, c.sid, plain(c.streams)]
           : c.cmd === "application" ? [c.cmd, c.sid, c.window]
           : [c.cmd, c.sid],
@@ -95,8 +113,10 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any, clipboa
     newCanvas(home: any) { const c: any = fakeCanvas(); c.home = home; return c; },
     popouts: new Map(), opening: new Map(), cursorCss: new WeakMap(),
     view: { setSync() {}, setAudio() {}, setLayout() {}, dispose() {}, addCanvas() {} }, frames: [{ w: 16, h: 9 }],
-    input: { reset() {} },
-    cursorSlots: new Map(), resume: null, hostKey: null, safety: null, pairing: null,
+    hostInput: { mouse: true, keyboard: true }, localInput: { mouse: true, keyboard: true },
+    input: { reset() {}, release() {}, releaseAll() {}, mouseEnabled: true, keyboardEnabled: true },
+    annotations: { reset() {}, reconcile() {}, layout() {}, remove() {} },
+    cursorSlots: new Map(), resume: null, hostKey: null, safety: null, pairing: null, diagnosticEvents: [],
     onlineAt: -1, attemptAt: 0, retries: 0, dismissedTips: new Set(),
     emit() {}, syncAudio() {}, syncMic() {}, applySyncState() {}, onConnected() { calls.push("connected"); },
   });
@@ -123,6 +143,111 @@ test("文字分块保留 emoji 的代理对，每块都能独立编码成 UTF-8"
     assert.ok(Array.from(piece).length <= 512);
     assert.equal(Buffer.from(piece, "utf8").toString("utf8"), piece);
   }
+});
+
+test("仅观看立即禁用远程操作，恢复控制要等被控端确认", () => {
+  const { session, calls } = sessionHarness();
+  Object.assign(session, { sid: 7, state: "live", hostPlatform: "windows", input: { releaseAll() {} } });
+  session.onEvent({ type: "viewOnly", enabled: false });
+  assert.equal(session.viewOnlySupported, true);
+  session.setViewOnly(true);
+  assert.equal(session.viewOnly, true);
+  assert.deepEqual(calls.at(-1), ["viewOnly", 7, true]);
+  session.onEvent({ type: "viewOnly", enabled: true });
+  session.setViewOnly(false);
+  assert.deepEqual(calls.at(-1), ["viewOnly", 7, false]);
+  assert.equal(session.viewOnly, true);
+  session.onEvent({ type: "viewOnly", enabled: false });
+  assert.equal(session.viewOnly, false);
+  assert.deepEqual(calls.at(-1), ["clipboardSync", 7]);
+});
+
+test("切到仅观看保留声音，且仍可静音、重新开启和带声音重连", async () => {
+  let opts: any;
+  const { session, calls } = sessionHarness(async (_code, _resume, options) => {
+    opts = options;
+    return granted;
+  });
+  Object.assign(session, {
+    sid: 7, state: "live", hostPlatform: "windows", input: { releaseAll() {}, reset() {} },
+    audioEnabled: true, audioOn: true, foreground: true,
+    audio: { enable() {}, disable() {} },
+  });
+  delete session.syncAudio;
+  const audioCommands = () => calls.filter(c => c[0] === "audio");
+
+  session.onEvent({ type: "viewOnly", enabled: false });
+  session.setViewOnly(true);
+  session.onEvent({ type: "viewOnly", enabled: true });
+  assert.equal(session.audioOn, true);
+  assert.deepEqual(audioCommands(), []);
+
+  session.setAudioEnabled(false);
+  session.setAudioEnabled(true);
+  assert.deepEqual(audioCommands(), [["audio", 7, false], ["audio", 7, true]]);
+
+  await session.start();
+  assert.equal(opts.viewOnly, true);
+  assert.equal(opts.audio, true);
+});
+
+test("批注仅在被控端确认仅观看且批注可用时发送，并携带显示器实际位置", () => {
+  const { session, calls } = sessionHarness();
+  Object.assign(session, {
+    sid: 7, state: "live", hostPlatform: "windows", input: { releaseAll() {} },
+    displays: [{ index: 0, name: "left", x: -1920, y: -120, width: 1920, height: 1080 }],
+  });
+  const op = { kind: "text", display: "left", id: 1, at: [1000, 2000], text: "这里" };
+  const sent = () => calls.filter(c => c[0] === "annotation");
+
+  session.onEvent({ type: "viewOnly", enabled: false });
+  session.setViewOnly(true);
+  session.sendAnnotation(op);
+  session.onEvent({ type: "viewOnly", enabled: true });
+  assert.equal(session.annotationAvailable, null);
+  session.sendAnnotation(op);
+  assert.deepEqual(sent(), []);
+
+  session.onEvent({ type: "annotationReady", available: true });
+  session.sendAnnotation(op);
+  session.sendAnnotation({ ...op, display: "removed" });
+  session.onEvent({ type: "annotationReady", available: false });
+  assert.equal(session.annotationAvailable, false);
+  session.sendAnnotation(op);
+  assert.deepEqual(sent(), [["annotation", 7, op, [-1920, -120, 1920, 1080]]]);
+
+  session.onEvent({ type: "annotationReady", available: true });
+  assert.equal(session.canAnnotate, true);
+  session.setViewOnly(false);
+  session.onEvent({ type: "viewOnly", enabled: false });
+  session.onEvent({ type: "annotationReady", available: false });
+  session.setViewOnly(true);
+  session.onEvent({ type: "viewOnly", enabled: true });
+  assert.equal(session.annotationAvailable, null);
+  assert.equal(session.canAnnotate, false);
+});
+
+test("诊断日志保留被控端批注失败与恢复的记录，排除会话凭据和内容", () => {
+  const { session } = sessionHarness();
+  Object.assign(session, {
+    sid: 7, state: "live", hostPlatform: "windows", hostVersion: "0.4.2-rc.6",
+    input: { releaseAll() {} }, code: "secret-code", pairing: "secret-pairing",
+    hostName: "secret-host", hostKey: "secret-key",
+  });
+  session.onEvent({ type: "viewOnly", enabled: true });
+  session.onEvent({ type: "annotationReady", available: false, detail: "OpenInputDesktop failed" });
+  assert.equal(session.annotationDetail, "OpenInputDesktop failed");
+  session.onEvent({ type: "annotationReady", available: true });
+  session.sendAnnotation({ type: "text", display: "left", id: 1, at: [0, 0], text: "secret-text" });
+  const log = session.diagnosticLog();
+  assert.doesNotMatch(log, /secret-/);
+  const entries = log.trim().split("\n").map((line: string) => JSON.parse(line));
+  assert.deepEqual(entries.filter(e => e.event === "annotationReady").map(e => [e.available, e.detail]), [
+    [false, "OpenInputDesktop failed"],
+    [true, null],
+  ]);
+  assert.equal(entries.at(-1).hostVersion, "0.4.2-rc.6");
+  assert.equal(entries.at(-1).annotationDetail, null);
 });
 
 test("Closed before connect reply cannot resurrect SID, erase reason or remember a device", async () => {

@@ -98,6 +98,7 @@ pub(crate) struct Inner {
     pending: watch::Sender<Option<u32>>,
     notices: Mutex<Option<mpsc::UnboundedSender<FileNotice>>>,
     closed: watch::Sender<bool>,
+    paused: watch::Sender<bool>,
 }
 
 impl Files {
@@ -125,6 +126,7 @@ impl Files {
             pending: watch::Sender::new(None),
             notices: Mutex::default(),
             closed: watch::Sender::new(false),
+            paused: watch::Sender::new(false),
         });
         let task = OwnedTask(tokio::spawn(fetch::accept(inner.clone(), files)));
         (Self(inner), task)
@@ -140,6 +142,9 @@ impl Files {
     /// 本机剪贴板里有了这些文件：公告给对方（之前的公告作废，正在取的照样给完）。返回公告的编号；
     /// 一项都没有时不公告（`None`）
     pub fn offer(&self, provider: Arc<dyn Provider>) -> Option<u32> {
+        if *self.0.paused.borrow() {
+            return None;
+        }
         serve::offer(&self.0, provider, false)
     }
 
@@ -174,7 +179,7 @@ impl Files {
 
     /// 对方发来的文件消息。公告交给平台放进本机剪贴板（返回它）；别的在这里处理掉
     pub fn handle(&self, msg: FileMsg) -> Option<RemoteOffer> {
-        if *self.0.closed.borrow() {
+        if *self.0.closed.borrow() || *self.0.paused.borrow() {
             return None;
         }
         match msg {
@@ -230,6 +235,16 @@ impl Files {
         None
     }
 
+    /// 仅观看期间停掉文件取用、公告和正在传输的文件。
+    pub fn set_paused(&self, paused: bool) {
+        let old = self.0.paused.send_replace(paused);
+        if paused && !old {
+            serve::close(&self.0);
+            fetch::clear_transfers(&self.0);
+            self.0.pending.send_replace(None);
+        }
+    }
+
     /// 会话结束了：停下给到一半的、取到一半的（见模块说明）
     pub fn close(&self) {
         self.0.closed.send_replace(true);
@@ -243,6 +258,9 @@ impl Files {
 impl Inner {
     /// 发给对方；排满了一会儿再试（最多 10 秒：会话卡住这么久，也就要结束了）
     fn send(self: &Arc<Self>, msg: FileMsg) {
+        if self.is_closed() {
+            return;
+        }
         if self.peer.send(msg.clone()) {
             return;
         }
@@ -251,7 +269,7 @@ impl Inner {
             for _ in 0..200 {
                 tokio::time::sleep(Duration::from_millis(50)).await;
                 let Some(inner) = inner.upgrade() else { return };
-                if *inner.closed.borrow() {
+                if inner.is_closed() {
                     return;
                 }
                 if inner.peer.send(msg.clone()) {
@@ -273,7 +291,7 @@ impl Inner {
     }
 
     fn is_closed(&self) -> bool {
-        *self.closed.borrow()
+        *self.closed.borrow() || *self.paused.borrow()
     }
 }
 

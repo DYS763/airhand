@@ -68,8 +68,9 @@ fn signal_and_handshake_layout() {
             view: vec![],
             privacy: false,
             mode: SessionMode::Desktop,
+            view_only: false,
         },
-        "8601625043615785181e190fa0190438f500f580",
+        "8602625043615785181e190fa0190438f500f580",
     );
     // 终端会话：后面还有一项，没开的防窥模式照样写成 false
     golden(
@@ -82,8 +83,9 @@ fn signal_and_handshake_layout() {
             view: vec![],
             privacy: false,
             mode: SessionMode::Terminal,
+            view_only: false,
         },
-        "8801625043615785181e190fa0190438f500f480f4f5",
+        "8802625043615785181e190fa0190438f500f480f4f5",
     );
     golden(
         ControllerIntro {
@@ -95,8 +97,9 @@ fn signal_and_handshake_layout() {
             view: vec![],
             privacy: false,
             mode: SessionMode::Application,
+            view_only: false,
         },
-        "8801625043615785181e190fa0190438f500f480f402",
+        "8802625043615785181e190fa0190438f500f480f402",
     );
     golden(
         ControllerIntro {
@@ -108,8 +111,9 @@ fn signal_and_handshake_layout() {
             view: vec![],
             privacy: false,
             mode: SessionMode::ViewOnly,
+            view_only: false,
         },
-        "8801625043615785181e190fa0190438f500f580f403",
+        "8802625043615785181e190fa0190438f500f580f403",
     );
     golden(
         SessionMode::Extension(airhand_proto::handshake::ExtensionResolution {
@@ -138,29 +142,30 @@ fn signal_and_handshake_layout() {
             view: vec![],
             privacy: true,
             mode: SessionMode::Desktop,
+            view_only: false,
         },
-        "8701625043615785181e190fa0190438f500f580f5",
+        "8702625043615785181e190fa0190438f500f580f5",
     );
     golden(
         HostVerdict {
             version: SESSION_VERSION,
             refused: None,
         },
-        "8101",
+        "8102",
     );
     golden(
         HostVerdict {
             version: SESSION_VERSION,
             refused: Some(Refusal::PairingRequired),
         },
-        "820101",
+        "820201",
     );
     golden(
         HostVerdict {
             version: SESSION_VERSION,
             refused: Some(Refusal::TerminalUnavailable),
         },
-        "820102",
+        "820202",
     );
     golden(Confirm::default(), "a0");
 }

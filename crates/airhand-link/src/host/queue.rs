@@ -86,6 +86,9 @@ impl Place {
             | HostMsg::Extension { .. }
             | HostMsg::Applications { .. }
             | HostMsg::Gamepad { .. }
+            | HostMsg::ViewOnly { .. }
+            | HostMsg::AnnotationReady { .. }
+            | HostMsg::InputPermissions(_)
             | HostMsg::Files(_)
             // 终端的输出按顺序排队（排满了稍后再试，见 super::terminal）
             | HostMsg::Terminal(_) => queued(None),

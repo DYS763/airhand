@@ -28,7 +28,7 @@ use std::time::Duration;
 
 use airhand_proto::handshake::{DeviceAction, SessionMode};
 use airhand_proto::session::{
-    ByeReason, DeviceActionStatus, HostMsg, InputEvent, QualitySettings, StreamView,
+    Annotation, ByeReason, DeviceActionStatus, HostMsg, InputEvent, QualitySettings, StreamView,
 };
 use anyhow::{Result, bail};
 use bytes::Bytes;
@@ -166,14 +166,25 @@ pub enum Request {
     Extend(bool),
     /// 远程终端的请求：会话自己处理（[`super::terminal`]），不会到平台
     Terminal(TermRequest),
+    /// Windows 被控端切换当前会话的仅观看模式。
+    ViewOnly(bool),
+    Annotation {
+        op: Annotation,
+        bounds: Option<[i32; 4]>,
+    },
 }
 
 impl Request {
-    /// 仅观看只放行音视频请求。新加的操作默认不允许。
+    /// 仅观看会话允许媒体设置、切换权限和发送批注。
     fn allowed_for_viewer(&self) -> bool {
         matches!(
             self,
-            Self::Settings(_) | Self::Keyframe(_) | Self::View(_) | Self::Audio(_)
+            Self::Settings(_)
+                | Self::Keyframe(_)
+                | Self::View(_)
+                | Self::Audio(_)
+                | Self::ViewOnly(_)
+                | Self::Annotation { .. }
         )
     }
 }
@@ -207,6 +218,7 @@ pub struct Start {
     pub view: Vec<StreamView>,
     /// 一开始就要防窥模式（重连时控制端带上的，见 `airhand_proto::session` 的"防窥模式"）
     pub privacy: bool,
+    pub view_only: bool,
 }
 
 /// 交给平台的发送端（[`serve`] 的 `platform` 拿到它们）
@@ -471,9 +483,9 @@ async fn drive<P: Platform>(
         out.send(&HostMsg::Bye(*kick.borrow_and_update()))?;
         return Ok(());
     }
-    let view_only = admitted.mode == SessionMode::ViewOnly;
+    let mut view_only = admitted.mode == SessionMode::ViewOnly || admitted.view_only;
     incoming.set_acks(platform.acks());
-    if !view_only && let Some(mic) = platform.mic() {
+    if let Some(mic) = platform.mic() {
         incoming.set_mic(mic);
     }
     // 不等确认就开始（见模块说明）
@@ -483,6 +495,7 @@ async fn drive<P: Platform>(
             audio: admitted.audio,
             view: admitted.view.clone(),
             privacy: !view_only && admitted.privacy,
+            view_only,
         })
         .await?;
     info!(session_id, "session started");
@@ -517,6 +530,10 @@ async fn drive<P: Platform>(
                 match req {
                     None => return Ok(()),
                     Some(req) if view_only && !req.allowed_for_viewer() => {}
+                    Some(Request::ViewOnly(enabled)) => {
+                        platform.request(Request::ViewOnly(enabled)).await?;
+                        view_only = enabled;
+                    }
                     // 终端不到平台（见 super::terminal）
                     Some(Request::Terminal(r)) => match terms {
                         Some(t) => t.handle(r).await,
@@ -659,6 +676,7 @@ mod tests {
             view: Vec::new(),
             privacy: false,
             mode: Default::default(),
+            view_only: false,
         }
     }
 
@@ -912,6 +930,7 @@ mod tests {
                     audio: true,
                     view: Vec::new(),
                     privacy: false,
+                    view_only: true,
                 }),
                 Call::Confirmed,
                 Call::Request(Request::View(vec![StreamView::display(1)])),
@@ -968,6 +987,7 @@ mod tests {
                     audio: true,
                     view: Vec::new(),
                     privacy: false,
+                    view_only: false,
                 }),
                 Call::Request(Request::Input(click())),
                 Call::Request(Request::Settings(fast().sanitized())),

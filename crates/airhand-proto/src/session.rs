@@ -314,6 +314,24 @@ pub enum HostMsg {
     /// 设备操作会话的唯一回复，不发 Hello 或媒体。
     #[n(21)]
     DeviceAction(#[n(0)] DeviceActionStatus),
+    /// Windows 被控端在 Hello 后公布支持，模式改变后再次确认。
+    #[n(22)]
+    ViewOnly {
+        #[n(0)]
+        enabled: bool,
+    },
+    /// Windows 被控端的批注覆盖层是否可用。
+    #[n(23)]
+    AnnotationReady {
+        #[n(0)]
+        available: bool,
+        /// 被控端的批注覆盖层为什么不可用。旧版本不会发送这个字段。
+        #[n(1)]
+        detail: Option<String>,
+    },
+    /// Independent permissions granted by the host for this controller.
+    #[n(24)]
+    InputPermissions(#[n(0)] InputPermissions),
 }
 
 open_enum! {
@@ -401,6 +419,72 @@ pub mod gamepad_buttons {
     pub const B: u16 = 0x2000;
     pub const X: u16 = 0x4000;
     pub const Y: u16 = 0x8000;
+}
+
+#[derive(Encode, Decode, Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InputPermissions {
+    #[n(0)]
+    pub mouse: bool,
+    #[n(1)]
+    pub keyboard: bool,
+}
+
+impl Default for InputPermissions {
+    fn default() -> Self {
+        Self {
+            mouse: true,
+            keyboard: true,
+        }
+    }
+}
+
+impl InputPermissions {
+    pub fn allows(self, event: &InputEvent) -> bool {
+        match event {
+            InputEvent::MouseMove { .. }
+            | InputEvent::MouseDelta { .. }
+            | InputEvent::MouseButton { .. }
+            | InputEvent::Wheel { .. }
+            | InputEvent::Touch { .. } => self.mouse,
+            InputEvent::Key { .. } | InputEvent::Text { .. } | InputEvent::System { .. } => {
+                self.keyboard
+            }
+            // 手柄有单独的控制端开关，不受鼠标和键盘权限影响。
+            InputEvent::Gamepad { .. } | InputEvent::GamepadRemoved { .. } => true,
+            InputEvent::ReleaseAll => true,
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn annotation_status_is_compatible_with_older_peers() {
+    #[derive(Encode, Decode)]
+    enum OldHostMsg {
+        #[n(23)]
+        AnnotationReady {
+            #[n(0)]
+            available: bool,
+        },
+    }
+
+    let old = minicbor::to_vec(OldHostMsg::AnnotationReady { available: true }).unwrap();
+    assert!(matches!(
+        minicbor::decode::<HostMsg>(&old).unwrap(),
+        HostMsg::AnnotationReady {
+            available: true,
+            detail: None
+        }
+    ));
+    let current = HostMsg::AnnotationReady {
+        available: false,
+        detail: Some("OpenInputDesktop failed".into()),
+    };
+    let bytes = minicbor::to_vec(current).unwrap();
+    assert!(matches!(
+        minicbor::decode::<OldHostMsg>(&bytes).unwrap(),
+        OldHostMsg::AnnotationReady { available: false }
+    ));
 }
 
 open_enum! {
@@ -492,6 +576,9 @@ impl HostMsg {
             | HostMsg::Extension { .. }
             | HostMsg::Gamepad { .. }
             | HostMsg::Rumble { .. }
+            | HostMsg::ViewOnly { .. }
+            | HostMsg::AnnotationReady { .. }
+            | HostMsg::InputPermissions(_)
             | HostMsg::Terminal(_) => SessionLane::Control,
         }
     }
@@ -883,6 +970,145 @@ pub enum ControllerMsg {
         #[n(0)]
         id: Option<u32>,
     },
+    /// 切换当前会话的仅观看模式。
+    #[n(17)]
+    ViewOnly {
+        #[n(0)]
+        enabled: bool,
+    },
+    /// 当前桌面上的批注。bounds 是控制端看到的 [x, y, 宽, 高]，换屏后可据此丢弃旧请求。
+    #[n(18)]
+    Annotation {
+        #[n(0)]
+        op: Annotation,
+        #[n(1)]
+        bounds: Option<[i32; 4]>,
+    },
+}
+
+pub const ANNOTATION_SCALE: u16 = 10_000;
+pub const DEFAULT_ANNOTATION_COLOR: u32 = 0xffdf40;
+pub const MAX_ANNOTATION_POINTS: usize = 2048;
+pub const MAX_ANNOTATIONS_PER_DISPLAY: usize = 64;
+
+#[derive(Encode, Decode, Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum Annotation {
+    #[n(0)]
+    Pen {
+        #[n(0)]
+        display: String,
+        #[n(1)]
+        id: u32,
+        #[n(2)]
+        points: Vec<[u16; 2]>,
+        /// 24 位 RGB。旧版笔迹省略此字段，使用默认的黄色。
+        #[n(3)]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        color: Option<u32>,
+    },
+    #[n(1)]
+    Text {
+        #[n(0)]
+        display: String,
+        #[n(1)]
+        id: u32,
+        #[n(2)]
+        at: [u16; 2],
+        #[n(3)]
+        text: String,
+    },
+    #[n(2)]
+    Undo {
+        #[n(0)]
+        display: String,
+        #[n(1)]
+        id: u32,
+    },
+    #[n(3)]
+    Clear,
+}
+
+impl Annotation {
+    pub fn display(&self) -> Option<&str> {
+        match self {
+            Self::Pen { display, .. } | Self::Text { display, .. } | Self::Undo { display, .. } => {
+                Some(display)
+            }
+            Self::Clear => None,
+        }
+    }
+
+    pub fn valid(&self) -> bool {
+        let valid_point = |p: &[u16; 2]| p.iter().all(|&value| value <= ANNOTATION_SCALE);
+        if self
+            .display()
+            .is_some_and(|name| name.is_empty() || name.len() > 128)
+        {
+            return false;
+        }
+        match self {
+            Self::Pen {
+                id, points, color, ..
+            } => {
+                *id != 0
+                    && (1..=64).contains(&points.len())
+                    && points.iter().all(valid_point)
+                    && color.is_none_or(|rgb| rgb <= 0xff_ffff)
+            }
+            Self::Text { id, at, text, .. } => {
+                *id != 0
+                    && valid_point(at)
+                    && !text.trim().is_empty()
+                    && text.encode_utf16().count() <= 200
+                    && !text.chars().any(char::is_control)
+            }
+            Self::Undo { id, .. } => *id != 0,
+            Self::Clear => true,
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn annotation_pen_color_is_compatible_with_older_peers() {
+    #[derive(Encode, Decode, Debug, PartialEq, Eq)]
+    enum OldAnnotation {
+        #[n(0)]
+        Pen {
+            #[n(0)]
+            display: String,
+            #[n(1)]
+            id: u32,
+            #[n(2)]
+            points: Vec<[u16; 2]>,
+        },
+    }
+
+    let old = OldAnnotation::Pen {
+        display: "DISPLAY1".into(),
+        id: 1,
+        points: vec![[0, 0]],
+    };
+    let bytes = minicbor::to_vec(&old).unwrap();
+    assert!(matches!(
+        minicbor::decode::<Annotation>(&bytes).unwrap(),
+        Annotation::Pen { color: None, .. }
+    ));
+    let mut current = Annotation::Pen {
+        display: "DISPLAY1".into(),
+        id: 1,
+        points: vec![[0, 0]],
+        color: Some(0),
+    };
+    assert!(current.valid());
+    let bytes = minicbor::to_vec(&current).unwrap();
+    assert_eq!(minicbor::decode::<OldAnnotation>(&bytes).unwrap(), old);
+    assert_eq!(minicbor::decode::<Annotation>(&bytes).unwrap(), current);
+    if let Annotation::Pen { color, .. } = &mut current {
+        *color = Some(0x0100_0000);
+    }
+    assert!(!current.valid());
 }
 
 impl ControllerMsg {
@@ -902,6 +1128,8 @@ impl ControllerMsg {
             | Self::Mic { .. }
             | Self::Privacy { .. }
             | Self::Extend { .. }
+            | Self::ViewOnly { .. }
+            | Self::Annotation { .. }
             | Self::Terminal(_) => SessionLane::Control,
         }
     }

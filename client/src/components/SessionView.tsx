@@ -8,11 +8,13 @@ import {
   useSyncExternalStore,
 } from "react";
 import { closeTab, fmtCode, openSession, toggleFullscreen } from "../lib/actions";
+import { AnnotationTools } from "./AnnotationTools";
 import { api, MOUSE_MODES, type MouseMode, type Platform } from "../lib/api";
 import { type MsgKey, t, useT } from "../lib/i18n";
-import { LocalFiles } from "../lib/files";
+import { LocalFiles, saveBlob } from "../lib/files";
 import { gamepads } from "../lib/gamepad";
 import { errorText, gamepadHint, noticeText, sessionStateText } from "../lib/messages";
+import { OS } from "../lib/platform";
 import { CODEC_LABEL } from "../lib/presets";
 import { SCROLL_STYLES } from "../lib/scroll-style";
 import { SCALE_MODES, ZOOM_LEVELS, type RemoteSession } from "../lib/session";
@@ -27,6 +29,7 @@ import {
   IconEye,
   IconFit,
   IconGamepad,
+  IconInfo,
   IconKeyboard,
   IconMic,
   IconMicOff,
@@ -117,6 +120,7 @@ const combosFor = (platform: Platform | null, os: string) => {
 
 type Menu =
   | null
+  | "input"
   | "quality"
   | "mouse"
   | "scale"
@@ -390,9 +394,43 @@ export function SessionView({ s }: { s: RemoteSession }) {
             {menu === "quality" && <QualityPanel s={s} onClose={closeMenu} />}
           </div>
 
-          {s.mode === "desktop" && <div className="menu-anchor">
-            <button className="tb-btn icon" aria-expanded={menu === "keys"} title={t("session.shortcuts")}
-              aria-label={t("session.shortcuts")} onClick={() => toggleMenu("keys")}>
+          {(s.viewOnlySupported || s.viewOnly) && (
+            <button
+              className={`tb-btn ${s.watching ? "on" : ""}`}
+              aria-pressed={s.watching}
+              disabled={s.hostWatching || s.viewOnlyPending || !live}
+              title={t(s.hostWatching ? "session.inputDenied" : s.viewOnly ? "session.resumeControl" : "session.viewOnly")}
+              onClick={() => {
+                setMenu(null);
+                s.setViewOnly(!s.viewOnly);
+              }}
+            >
+              {t(s.viewOnlyPending ? "session.switchingViewOnly" : "session.viewOnly")}
+            </button>
+          )}
+          <div className="menu-anchor">
+            <button type="button" className={`tb-btn ${menu === "input" ? "on" : ""}`}
+              onClick={() => toggleMenu("input")} aria-expanded={menu === "input"}>
+              {t("session.input")}
+            </button>
+            {menu === "input" && (
+              <Dropdown onClose={closeMenu}>
+                {(["mouse", "keyboard"] as const).map((device) => (
+                  <label className="dd-item" key={device}>
+                    <span>
+                      {t(device === "mouse" ? "session.forwardMouse" : "session.forwardKeyboard")}
+                      {!s.hostInput[device] && <small className="muted"> · {t("session.inputDenied")}</small>}
+                    </span>
+                    <input type="checkbox" checked={s.localInput[device]}
+                      onChange={(e) => s.setLocalInput(device, e.target.checked)} />
+                  </label>
+                ))}
+              </Dropdown>
+            )}
+          </div>
+          {s.mode === "desktop" && <AnnotationTools session={s} />}
+          {!s.watching && <div className="menu-anchor">
+            <button className={`tb-btn icon ${menu === "keys" ? "on" : ""}`} title={t("session.shortcuts")} onClick={() => toggleMenu("keys")}>
               <IconKeyboard size={17} />
             </button>
             {menu === "keys" && (
@@ -448,7 +486,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
             )}
           </div>}
 
-          {s.mode === "desktop" && <div className="menu-anchor">
+          {!s.watching && s.mode === "desktop" && <div className="menu-anchor">
             <button
               className="tb-btn icon" aria-expanded={menu === "clipboard"}
               title={t("session.clipboard")}
@@ -537,6 +575,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
               </Dropdown>
             )}
           </div>}
+          {!s.watching && <>
           {s.micState !== null && s.micState !== "unsupported" && (
             // 支持麦克风转发时才显示，Windows 缺驱动时也能打开开关触发安装
             <div className="menu-anchor">
@@ -668,6 +707,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
               {menu === "mouse" && <MouseMenu s={s} onClose={closeMenu} />}
             </div>
           )}
+          </>}
           {(!s.application || (s.appWindow && !detachedApp)) && <div className="menu-anchor">
             <button
               className={`tb-btn icon ${s.scaleMode === "native" ? "on" : ""}`} aria-expanded={menu === "scale"}
@@ -680,6 +720,20 @@ export function SessionView({ s }: { s: RemoteSession }) {
             {menu === "scale" && <ScaleMenu s={s} onClose={closeMenu} />}
           </div>}
           <FullscreenControls fullscreen={immersive} target={s} onToggle={fullscreen} />
+          {api.kind === "desktop" && OS === "win" && (
+            <button
+              type="button"
+              className="tb-btn icon"
+              title={t("session.exportDiagnostics")}
+              aria-label={t("session.exportDiagnostics")}
+              onClick={() => {
+                const time = new Date().toISOString().replace(/[:.]/g, "-");
+                saveBlob(new Blob([s.diagnosticLog()], { type: "text/plain;charset=utf-8" }), `Airhand-session-${time}.log`);
+              }}
+            >
+              <IconInfo size={17} />
+            </button>
+          )}
           <span className="tb-sep" />
           <button
             className="tb-btn icon danger"
@@ -736,7 +790,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
             <span>{noticeText(s.notice, s.hostPlatform)}</span>
           </button>
         )}
-        {live && s.gamePaused && <div className="lock-hint">{t("session.clickToLock")}</div>}
+        {live && !s.viewOnly && s.gamePaused && <div className="lock-hint">{t("session.clickToLock")}</div>}
         {s.remoteFiles && (
           <div className="files-bar">
             <span className="files-bar-text">

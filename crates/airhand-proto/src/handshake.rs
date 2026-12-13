@@ -229,6 +229,9 @@ pub struct ControllerIntro {
     /// 会话种类在握手时确定。应用会话在选定窗口之前不发画面，也不能切到桌面。
     #[cbor(n(7), skip_if = "SessionMode::is_desktop")]
     pub mode: SessionMode,
+    /// 初始仅观看权限，可与桌面、应用等会话模式组合。连接建立后仍可切回控制。
+    #[cbor(n(8), skip_if = "crate::session::is_false")]
+    pub view_only: bool,
 }
 
 /// 扩展屏的实际像素数，与视频编码的短边上限无关。允许竖屏，最多一块 8K 屏。

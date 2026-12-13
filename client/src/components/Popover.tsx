@@ -15,7 +15,8 @@ const MARGIN = 12;
 export function Popover({ className, onClose, children }: { className: string; onClose: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    const win = ref.current!.ownerDocument.defaultView!;
+    const win = ref.current?.ownerDocument.defaultView;
+    if (!win) return;
     const close = (e: PointerEvent) => {
       const anchor = ref.current?.parentElement;
       if (anchor && !anchor.contains(e.target as Node)) onClose();
@@ -36,7 +37,8 @@ export function Popover({ className, onClose, children }: { className: string; o
     const el = ref.current;
     const anchor = el?.parentElement;
     if (!el || !anchor) return;
-    const win = el.ownerDocument.defaultView!;
+    const win = el.ownerDocument.defaultView;
+    if (!win) return;
     const bar = anchor.closest<HTMLElement>("header");
     const fit = () => {
       const edge = bar?.dataset.edge;

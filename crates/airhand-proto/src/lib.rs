@@ -47,7 +47,7 @@ use cbor::open_enum;
 /// 信令及中转格式版本（客户端 ⇄ 服务器）。
 pub const SIGNAL_VERSION: u16 = 10;
 /// 端到端会话格式版本（被控端 ⇄ 控制端）。
-pub const SESSION_VERSION: u16 = 1;
+pub const SESSION_VERSION: u16 = 2;
 
 /// 信令 QUIC ALPN，具体版本由 Hello 校验。
 pub const ALPN: &[u8] = b"airhand/1";

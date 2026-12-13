@@ -41,7 +41,8 @@ pub async fn run(inc: Incoming, shared: Arc<Shared>) -> Result<()> {
         },
         move |admitted, senders| {
             // 控制端确认了握手才在列表里显示它、提醒本机用户（Platform::confirmed）
-            let view_only = admitted.mode == airhand_proto::handshake::SessionMode::ViewOnly;
+            let view_only = admitted.mode == airhand_proto::handshake::SessionMode::ViewOnly
+                || admitted.view_only;
             let mut phone = Phone::new(sh, id, senders, view_only);
             phone.publish = Some((ip, admitted.clone()));
             phone
@@ -252,6 +253,8 @@ impl Platform for Phone {
             Request::Privacy(_) | Request::Extend(_) => {}
             // 手机开不了终端（Gate::terminal 默认不提供，终端会话进不来；终端的请求也不会到平台）
             Request::Terminal(_) => {}
+            // 手机没有批注层，且不支持运行中切换仅观看模式，不发布这些状态。
+            Request::ViewOnly(_) | Request::Annotation { .. } => {}
         }
         Ok(())
     }
@@ -376,6 +379,7 @@ mod tests {
                     audio: true,
                     view: Vec::new(),
                     privacy: false,
+                    view_only: false,
                 })
                 .await
                 .unwrap();
@@ -451,6 +455,7 @@ mod tests {
                 view: Vec::new(),
                 privacy: false,
                 mode: airhand_proto::handshake::SessionMode::ViewOnly,
+                view_only: false,
             },
         ));
         let lists = |host: &Host| -> Vec<serde_json::Value> {

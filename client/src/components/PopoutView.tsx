@@ -12,6 +12,7 @@ import { IconPopIn, IconWarn } from "./Icons";
 import { FullscreenControls, SessionToolbar } from "./SessionToolbar";
 import { SystemShortcuts } from "./SystemShortcuts";
 import { ApplicationStatus } from "./ApplicationPanel";
+import { AnnotationTools } from "./AnnotationTools";
 
 /** 所有会话的弹出窗口里的界面 */
 export function Popouts() {
@@ -62,6 +63,8 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
           {live ? `${Math.round(st.fps)} fps · ${rtt != null ? rtt : "—"} ms` : sessionStateText(s)}
         </span>
         <SystemShortcuts s={s} screen={p.screen} fullscreen={fullscreen} />
+        {s.watching && <span className="popout-stats">{t("session.viewOnly")}</span>}
+        <AnnotationTools session={s} />
         <FullscreenControls fullscreen={fullscreen} target={p} onToggle={() => void p.setFullscreen(!fullscreen)} />
         <button
           className="tb-btn icon"
@@ -86,7 +89,7 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
         </div>
       )}
       {live && s.application && <ApplicationStatus s={s} />}
-      {live && gamePaused && <div className="lock-hint">{t("session.clickToLock")}</div>}
+      {live && !s.viewOnly && !s.watching && gamePaused && <div className="lock-hint">{t("session.clickToLock")}</div>}
     </>
   );
 }

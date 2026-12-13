@@ -3,6 +3,9 @@
 //! 优先让系统把混音格式自动转换为 48 kHz 立体声 float（Windows 10 起支持）；
 //! 不支持时按设备混音格式采集，自己做声道下混与线性重采样。
 
+#[path = "process.rs"]
+pub(super) mod process;
+
 use anyhow::{Context, Result, bail};
 use windows::Win32::Media::Audio::*;
 use windows::Win32::System::Com::{
@@ -26,6 +29,10 @@ const SPEAKER_FRONT_RIGHT: u32 = 0x2;
 pub struct Loopback {
     enumerator: IMMDeviceEnumerator,
     device_id: String,
+    stream: CaptureStream,
+}
+
+struct CaptureStream {
     client: IAudioClient,
     capture: IAudioCaptureClient,
     conv: Converter,
@@ -103,55 +110,19 @@ impl Loopback {
             Ok(Self {
                 enumerator,
                 device_id,
-                client,
-                capture,
-                conv,
+                stream: CaptureStream {
+                    client,
+                    capture,
+                    conv,
+                },
             })
         }
     }
 
-    /// 读出当前已采集的全部数据（48 kHz 立体声交错 float），追加到 `out`。没有数据时立即返回。
-    ///
-    /// 返回追加的第一个采样的采集时间（系统给出的 QPC 时间戳；不可用时为 `None`）。
     pub fn read(&mut self, out: &mut Vec<f32>) -> Result<Option<Instant>> {
-        let base = out.len();
-        let mut first: Option<Instant> = None;
-        unsafe {
-            loop {
-                let n = self.capture.GetNextPacketSize()?;
-                if n == 0 {
-                    return Ok(first);
-                }
-                let mut data = std::ptr::null_mut();
-                let mut frames = 0u32;
-                let mut flags = 0u32;
-                let mut qpc = 0u64;
-                self.capture
-                    .GetBuffer(&mut data, &mut frames, &mut flags, None, Some(&mut qpc))?;
-                // 用这一包的时间戳倒推本次读取的起点（前面的包可能没有可用的时间戳）
-                if first.is_none() && flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32 == 0 {
-                    let before = Duration::from_secs_f64(
-                        (out.len() - base) as f64 / 2.0 / AUDIO_SAMPLE_RATE as f64,
-                    );
-                    first =
-                        crate::host::clock::from_qpc_100ns(qpc).and_then(|t| t.checked_sub(before));
-                }
-                let silent = flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || data.is_null();
-                let bytes = if silent {
-                    None
-                } else {
-                    Some(std::slice::from_raw_parts(
-                        data,
-                        frames as usize * self.conv.fmt.block_align,
-                    ))
-                };
-                self.conv.push(bytes, frames as usize, out);
-                self.capture.ReleaseBuffer(frames)?;
-            }
-        }
+        self.stream.read(out)
     }
 
-    /// 默认输出设备是否已经换了（或者没了）。
     pub fn default_changed(&self) -> bool {
         unsafe {
             match self.enumerator.GetDefaultAudioEndpoint(eRender, eConsole) {
@@ -162,7 +133,57 @@ impl Loopback {
     }
 }
 
-impl Drop for Loopback {
+impl CaptureStream {
+    /// 读出当前已采集的全部数据（48 kHz 立体声交错 float），追加到 `out`。没有数据时立即返回。
+    ///
+    /// 返回追加的第一个采样的采集时间（系统给出的 QPC 时间戳；不可用时为 `None`）。
+    pub fn read(&mut self, out: &mut Vec<f32>) -> Result<Option<Instant>> {
+        let base = out.len();
+        let mut first = None;
+        loop {
+            let before = out.len() - base;
+            let Some(packet) = self.read_packet(out)? else {
+                return Ok(first);
+            };
+            if first.is_none() {
+                let elapsed =
+                    Duration::from_secs_f64(before as f64 / 2.0 / AUDIO_SAMPLE_RATE as f64);
+                first = packet.and_then(|captured| captured.checked_sub(elapsed));
+            }
+        }
+    }
+
+    pub(super) fn read_packet(&mut self, out: &mut Vec<f32>) -> Result<Option<Option<Instant>>> {
+        unsafe {
+            if self.capture.GetNextPacketSize()? == 0 {
+                return Ok(None);
+            }
+            let mut data = std::ptr::null_mut();
+            let mut frames = 0u32;
+            let mut flags = 0u32;
+            let mut qpc = 0u64;
+            self.capture
+                .GetBuffer(&mut data, &mut frames, &mut flags, None, Some(&mut qpc))?;
+            let silent = flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || data.is_null();
+            let bytes = if silent {
+                None
+            } else {
+                Some(std::slice::from_raw_parts(
+                    data,
+                    frames as usize * self.conv.fmt.block_align,
+                ))
+            };
+            self.conv.push(bytes, frames as usize, out);
+            self.capture.ReleaseBuffer(frames)?;
+            let captured = (flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32 == 0)
+                .then(|| crate::host::clock::from_qpc_100ns(qpc))
+                .flatten();
+            Ok(Some(captured))
+        }
+    }
+}
+
+impl Drop for CaptureStream {
     fn drop(&mut self) {
         unsafe {
             let _ = self.client.Stop();

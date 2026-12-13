@@ -50,6 +50,7 @@ export class VideoPlayer {
   private timer: ReturnType<typeof setTimeout> | undefined;
   /** 最后画的一帧（重画用） */
   private last: VideoFrame | null = null;
+  private hasCurrentFrame = false;
   private frameW = 0;
   private frameH = 0;
   /** 显示区域（设备像素；null = 1:1 显示）和增强的强度，见 setLayout */
@@ -61,6 +62,7 @@ export class VideoPlayer {
   constructor(options: VideoOptions) { this.options = options; }
 
   reset() {
+    this.hasCurrentFrame = false;
     const decoder = this.decoder;
     this.decoder = null; // reject any late callback from the old decoder
     if (decoder && decoder.state !== "closed") decoder.close();
@@ -89,6 +91,23 @@ export class VideoPlayer {
     this.area = area ? { w: area.w, h: area.h } : null;
     this.level = level;
     if (this.last) this.render(this.last);
+  }
+
+  samplePixel(x: number, y: number): number | null {
+    const { canvas } = this.options;
+    if (!this.hasCurrentFrame || !canvas.width || !canvas.height) return null;
+    const column = Math.max(0, Math.min(canvas.width - 1, Math.floor(x * canvas.width)));
+    const row = Math.max(0, Math.min(canvas.height - 1, Math.floor(y * canvas.height)));
+    try {
+      // 只读取一个临时画布，避免让正在绘制视频的画布改用 CPU 渲染。
+      const sample = new OffscreenCanvas(1, 1).getContext("2d");
+      if (!sample) return null;
+      sample.drawImage(canvas, column, row, 1, 1, 0, 0, 1, 1);
+      const [r, g, b] = sample.getImageData(0, 0, 1, 1).data;
+      return (r << 16) | (g << 8) | b;
+    } catch {
+      return null;
+    }
   }
 
   /** 一个画面包：头 + 码流（见 media.ts） */
@@ -236,6 +255,7 @@ export class VideoPlayer {
     this.last?.close();
     this.last = frame;
     this.render(frame);
+    this.hasCurrentFrame = true;
   }
 
   private render(frame: VideoFrame) {

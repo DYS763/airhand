@@ -98,8 +98,8 @@ use airhand_proto::handshake::{
 };
 use airhand_proto::media;
 use airhand_proto::session::{
-    ControllerMsg, DeviceActionStatus, HostMsg, InputEvent, MAX_CLIPBOARD_TEXT, QualitySettings,
-    StreamView,
+    Annotation, ControllerMsg, DeviceActionStatus, HostMsg, InputEvent, MAX_CLIPBOARD_TEXT,
+    QualitySettings, StreamView,
 };
 use airhand_proto::signal::{ClientMsg, ResumeToken, ServerMsg, SessionGrant, connect_outcome};
 use airhand_proto::terminal::{MAX_INPUT, Resume, TermRequest, TermSize};
@@ -255,6 +255,15 @@ pub enum Command {
         sid: u32,
         on: bool,
     },
+    ViewOnly {
+        sid: u32,
+        enabled: bool,
+    },
+    Annotation {
+        sid: u32,
+        op: Annotation,
+        bounds: Option<[i32; 4]>,
+    },
     /// 把界面复制的文本发给被控端（网页版、Android：剪贴板由界面自己读）。走大块通道，网络慢、
     /// 前面还排着好几次没发完时丢掉这一次
     Clipboard {
@@ -342,6 +351,8 @@ impl Command {
             | Command::Mic { sid, .. }
             | Command::Privacy { sid, .. }
             | Command::Extend { sid, .. }
+            | Command::ViewOnly { sid, .. }
+            | Command::Annotation { sid, .. }
             | Command::Clipboard { sid, .. }
             | Command::ClipboardSync { sid, .. }
             | Command::ClipboardCleared { sid }
@@ -390,7 +401,7 @@ pub struct ConnectOptions {
     pub terminal: bool,
     #[serde(default)]
     pub application: bool,
-    /// 仅观看桌面：握手时确定，不能在会话中开启控制。
+    /// 初始仅观看状态。会话建立后仍可切换输入权限。
     #[serde(default)]
     pub view_only: bool,
     /// 独立扩展屏会话；首次连接和重连都在握手中传入像素尺寸。
@@ -414,6 +425,7 @@ struct Live {
 
 struct SessionHandle {
     tx: queue::Sender,
+    view_only: bool,
     /// 大块通道（剪贴板）：编码好的消息
     bulk: mpsc::Sender<Bytes>,
     task: AbortHandle,
@@ -525,17 +537,11 @@ impl ControllerService {
             opts.view,
             opts.privacy && !opts.view_only && opts.extension.is_none(),
         );
-        intro.mode = match (
-            opts.terminal,
-            opts.application,
-            opts.view_only,
-            opts.extension,
-        ) {
-            (false, false, false, None) => SessionMode::Desktop,
-            (true, false, false, None) => SessionMode::Terminal,
-            (false, true, false, None) => SessionMode::Application,
-            (false, false, true, None) => SessionMode::ViewOnly,
-            (false, false, false, Some(size)) => {
+        intro.mode = match (opts.terminal, opts.application, opts.extension) {
+            (false, false, None) => SessionMode::Desktop,
+            (true, false, None) => SessionMode::Terminal,
+            (false, true, None) => SessionMode::Application,
+            (false, false, Some(size)) => {
                 if !size.valid() {
                     return Err(Problem::failed("invalid extension resolution"));
                 }
@@ -543,10 +549,11 @@ impl ControllerService {
             }
             _ => return Err(Problem::failed("conflicting session modes")),
         };
+        intro.view_only = opts.view_only;
         let (live, grant, link) = self
             .open_link(code, host_key, pairing.as_deref(), opts.resume, &intro)
             .await?;
-        self.start_session(code, live, grant, link, ui, frontend)
+        self.start_session(code, live, grant, link, opts.view_only, ui, frontend)
     }
 
     /// 只连已配对的设备一次。不建可重连的会话，不接入剪贴板；断线时不能推断成功，也不能重发。
@@ -654,6 +661,7 @@ impl ControllerService {
         live: Live,
         grant: SessionGrant,
         link: Established,
+        view_only: bool,
         ui: Arc<dyn SessionUi>,
         frontend: Frontend,
     ) -> Result<SessionInfo, Problem> {
@@ -677,6 +685,7 @@ impl ControllerService {
             ControllerPeer(Mutex::new(Some((tx.clone(), bulk_tx.clone())))),
             file_streams,
         );
+        files.set_paused(view_only);
         let remote: Arc<Mutex<Option<RemoteOffer>>> = Arc::default();
         // Ping、画面确认：控制数据报，中转上发、直连通着时直连上也发
         let feedback = Arc::new(session::Feedback::new(link.datagrams));
@@ -697,7 +706,7 @@ impl ControllerService {
         });
         let (mode, clipboard) = match frontend {
             Frontend::Desktop { clipboard, sync } => {
-                let enabled = Arc::new(AtomicBool::new(sync));
+                let enabled = Arc::new(AtomicBool::new(sync && !view_only));
                 let mode = session::Mode::Desktop {
                     clip: Arc::new(Mutex::new(clipboard)),
                     enabled: enabled.clone(),
@@ -740,6 +749,7 @@ impl ControllerService {
             sid,
             SessionHandle {
                 tx,
+                view_only,
                 bulk: bulk_tx,
                 task: handle.abort_handle(),
                 clipboard,
@@ -796,15 +806,48 @@ impl ControllerService {
             Command::Audio { sid, enabled } => (sid, ControllerMsg::Audio { enabled }),
             Command::Privacy { sid, on } => (sid, ControllerMsg::Privacy { on }),
             Command::Extend { sid, on } => (sid, ControllerMsg::Extend { on }),
+            Command::Annotation { sid, op, bounds } => {
+                if !op.valid() || op.display().is_some() != bounds.is_some() {
+                    return Ok(());
+                }
+                (sid, ControllerMsg::Annotation { op, bounds })
+            }
+            Command::ViewOnly { sid, enabled } => {
+                let mut sessions = self.inner.sessions.lock().unwrap();
+                let s = sessions.get_mut(&sid).ok_or(Problem::NoSession)?;
+                if enabled {
+                    s.view_only = true;
+                    s.mic.on.store(false, Ordering::Relaxed);
+                    if let Some(c) = &s.clipboard {
+                        c.store(false, Ordering::Relaxed);
+                    }
+                    s.held.lock().unwrap().take();
+                    s.tx.discard_input();
+                    s.files.set_paused(true);
+                    s.remote.lock().unwrap().take();
+                }
+                s.tx.send(ControllerMsg::ViewOnly { enabled })?;
+                if !enabled {
+                    s.view_only = false;
+                    s.files.set_paused(false);
+                }
+                return Ok(());
+            }
             Command::Mic { sid, enabled } => {
                 let sessions = self.inner.sessions.lock().unwrap();
                 let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
+                if s.view_only && enabled {
+                    return Ok(());
+                }
                 s.mic.on.store(enabled, Ordering::Relaxed);
                 return s.tx.send(ControllerMsg::Mic { enabled });
             }
             Command::Clipboard { sid, text } => {
                 let sessions = self.inner.sessions.lock().unwrap();
                 let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
+                if s.view_only {
+                    return Ok(());
+                }
                 // 文字取代之前公告的文件
                 s.files.withdraw();
                 send_clipboard(&s.bulk, text);
@@ -815,7 +858,7 @@ impl ControllerService {
                 let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
                 // 网页版、Android 没有这个开关：剪贴板由界面自己决定发不发
                 if let Some(c) = &s.clipboard {
-                    c.store(enabled, Ordering::Relaxed);
+                    c.store(enabled && !s.view_only, Ordering::Relaxed);
                     if !enabled {
                         // 不让正在取回的图片在关闭同步之后才写进本机剪贴板。
                         s.files.remote_cleared();
@@ -888,6 +931,9 @@ impl ControllerService {
     fn send(&self, sid: u32, msg: ControllerMsg) -> Result<(), Problem> {
         let sessions = self.inner.sessions.lock().unwrap();
         let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
+        if s.view_only && matches!(msg, ControllerMsg::Privacy { .. }) {
+            return Ok(());
+        }
         s.tx.send(msg)
     }
 
@@ -897,6 +943,9 @@ impl ControllerService {
     fn input(&self, sid: u32, msg: ControllerMsg) -> Result<(), Problem> {
         let sessions = self.inner.sessions.lock().unwrap();
         let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
+        if s.view_only {
+            return Ok(());
+        }
         let mut held = s.held.lock().unwrap();
         if let Some(q) = held.as_mut() {
             q.push_back(msg);
@@ -916,18 +965,13 @@ impl ControllerService {
             }
             // 按顺序发出去；发的时候又来了的也排在后面一起发，空了才不再扣
             loop {
-                let next = {
-                    let mut held = held.lock().unwrap();
-                    match held.as_mut().and_then(VecDeque::pop_front) {
-                        Some(m) => m,
-                        None => {
-                            *held = None;
-                            break;
-                        }
-                    }
+                let mut held = held.lock().unwrap();
+                let Some(next) = held.as_mut().and_then(VecDeque::pop_front) else {
+                    *held = None;
+                    break;
                 };
                 if tx.send(next).is_err() {
-                    held.lock().unwrap().take();
+                    held.take();
                     break;
                 }
             }

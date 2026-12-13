@@ -64,6 +64,10 @@ pub struct HostStatus {
     /// Windows：被控端选择的防窥方式。旧版、不支持屏保或禁止防窥时没有这一项。
     #[serde(default)]
     pub privacy_settings: Option<PrivacySettings>,
+    #[serde(default)]
+    pub annotations_disabled: Option<bool>,
+    #[serde(default)]
+    pub audio_exclusions: Option<Vec<String>>,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -89,6 +93,8 @@ impl Default for HostStatus {
             remote_terminal: None,
             virtual_display_gpu: None,
             privacy_settings: None,
+            annotations_disabled: None,
+            audio_exclusions: None,
         }
     }
 }
@@ -122,6 +128,10 @@ pub struct Controller {
     pub extension: bool,
     #[serde(default)]
     pub view_only: bool,
+    #[serde(default)]
+    pub input: Option<airhand_proto::session::InputPermissions>,
+    #[serde(skip)]
+    pub key: airhand_proto::handshake::PublicKey,
 }
 
 pub type StatusHub = Arc<watch::Sender<AppStatus>>;

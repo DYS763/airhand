@@ -1,0 +1,299 @@
+//! 仅观看会话的本地覆盖层。每个会话一个窗口线程，退出时一起释放。
+mod window;
+
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+    mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
+};
+use std::time::Duration;
+
+use airhand_proto::session::{
+    Annotation, DEFAULT_ANNOTATION_COLOR, DisplayInfo, MAX_ANNOTATION_POINTS,
+    MAX_ANNOTATIONS_PER_DISPLAY,
+};
+use anyhow::{Context, Result, ensure};
+use tokio::sync::watch;
+use tracing::warn;
+
+use self::window::{GdiPlus, Overlay, Transparency, Window};
+
+const TICK: Duration = Duration::from_millis(24);
+const MAX_OVERLAY_PIXELS: u64 = 64 * 1024 * 1024;
+
+enum Message {
+    Apply(Option<DisplayInfo>, Annotation),
+    Displays(Vec<DisplayInfo>),
+}
+
+pub(super) struct Annotations {
+    tx: SyncSender<Message>,
+    stop: Arc<AtomicBool>,
+    availability: watch::Receiver<Option<Status>>,
+}
+
+pub(super) type Status = Result<(), String>;
+
+impl Annotations {
+    pub async fn start() -> Result<Self> {
+        let (availability_tx, mut availability) = watch::channel(None);
+        let (tx, rx) = mpsc::sync_channel(64);
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = Arc::clone(&stop);
+        std::thread::Builder::new()
+            .name("airhand-annotations".into())
+            .spawn(move || {
+                if let Err(err) = super::dpi_aware(|| run(&rx, &stopped, &availability_tx)) {
+                    let detail = format!("{err:#}");
+                    warn!(%detail, "Windows annotation overlay stopped");
+                    availability_tx.send_replace(Some(Err(detail)));
+                }
+            })?;
+        availability
+            .wait_for(Option::is_some)
+            .await
+            .context("starting the annotation overlay")?;
+        Ok(Self {
+            tx,
+            stop,
+            availability,
+        })
+    }
+
+    pub fn apply(&self, display: Option<DisplayInfo>, op: Annotation) -> bool {
+        self.tx.try_send(Message::Apply(display, op)).is_ok()
+    }
+
+    pub fn reconcile(&self, displays: Vec<DisplayInfo>) -> bool {
+        self.tx.try_send(Message::Displays(displays)).is_ok()
+    }
+
+    pub fn status(&mut self) -> Status {
+        self.availability
+            .borrow_and_update()
+            .clone()
+            .expect("initial annotation status has been published")
+    }
+
+    pub async fn changed(&mut self) -> Option<Status> {
+        self.availability.changed().await.ok()?;
+        Some(self.status())
+    }
+}
+
+impl Drop for Annotations {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+pub(super) fn bounds(display: &DisplayInfo) -> [i32; 4] {
+    [
+        display.x,
+        display.y,
+        display.width as i32,
+        display.height as i32,
+    ]
+}
+
+enum Shape {
+    Pen { points: Vec<[u16; 2]>, color: u32 },
+    Text([u16; 2], String),
+}
+
+struct Mark {
+    id: u32,
+    shape: Shape,
+}
+
+#[derive(Default)]
+struct Marks(Vec<Mark>);
+
+impl Marks {
+    fn apply(&mut self, op: Annotation) {
+        let mark = match op {
+            Annotation::Undo { id, .. } => {
+                self.0.retain(|m| m.id != id);
+                return;
+            }
+            Annotation::Pen {
+                id, points, color, ..
+            } => Mark {
+                id,
+                shape: Shape::Pen {
+                    points,
+                    color: color.unwrap_or(DEFAULT_ANNOTATION_COLOR),
+                },
+            },
+            Annotation::Text { id, at, text, .. } => Mark {
+                id,
+                shape: Shape::Text(at, text),
+            },
+            Annotation::Clear => return,
+        };
+        if let Some(existing) = self.0.iter_mut().find(|m| m.id == mark.id) {
+            if let (Shape::Pen { points, .. }, Shape::Pen { points: new, .. }) =
+                (&mut existing.shape, mark.shape)
+            {
+                points.extend(
+                    new.into_iter()
+                        .take(MAX_ANNOTATION_POINTS.saturating_sub(points.len())),
+                );
+            }
+            return;
+        }
+        if self.0.len() == MAX_ANNOTATIONS_PER_DISPLAY {
+            self.0.remove(0);
+        }
+        self.0.push(mark);
+    }
+}
+
+struct Layer {
+    display: DisplayInfo,
+    marks: Marks,
+    overlay: Overlay,
+    dirty: bool,
+}
+
+fn run(
+    rx: &Receiver<Message>,
+    stop: &AtomicBool,
+    availability: &watch::Sender<Option<Status>>,
+) -> Result<()> {
+    use windows_version::OsVersion;
+    let version = OsVersion::current();
+    ensure!(
+        version >= OsVersion::new(10, 0, 0, 19041),
+        "Windows build {} is below 19041 (Windows 10 version 2004)",
+        version.build,
+    );
+    let mut graphics = None;
+    let mut layers: Vec<Layer> = Vec::new();
+    while !stop.load(Ordering::Relaxed) {
+        Window::pump_messages();
+        let first = match rx.recv_timeout(TICK) {
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => break,
+            Ok(message) => Some(message),
+        };
+        let status = super::desktop::annotations_desktop().map_err(|err| format!("{err:#}"));
+        let available = status.is_ok();
+        if available && graphics.is_none() {
+            let gdi = GdiPlus::new().context("GdiplusStartup")?;
+            // 确认进入普通桌面后再探测采集排除，避免锁屏时窗口初始化失败。
+            graphics = Some((gdi, Overlay::probe_transparency()?));
+        }
+        availability.send_if_modified(|old| {
+            if old.as_ref() == Some(&status) {
+                return false;
+            }
+            if let Err(detail) = &status {
+                warn!(%detail, "Windows annotation overlay paused");
+            }
+            *old = Some(status);
+            true
+        });
+        let messages = first.into_iter().chain(rx.try_iter().take(63));
+        let Some((_, transparency)) = graphics.as_ref().filter(|_| available) else {
+            layers.clear();
+            messages.for_each(drop);
+            continue;
+        };
+        for message in messages {
+            apply(&mut layers, message, *transparency)
+                .context("preparing the annotation overlay")?;
+        }
+        layers.retain(|layer| !layer.marks.0.is_empty());
+        for layer in layers.iter_mut().filter(|l| l.dirty) {
+            if stop.load(Ordering::Relaxed) {
+                return Ok(());
+            }
+            layer
+                .overlay
+                .paint(&layer.display, &layer.marks.0)
+                .context("drawing annotations")?;
+            layer.dirty = false;
+        }
+    }
+    Ok(())
+}
+
+fn pixels(display: &DisplayInfo) -> u64 {
+    u64::from(display.width) * u64::from(display.height)
+}
+
+fn apply(layers: &mut Vec<Layer>, message: Message, transparency: Transparency) -> Result<()> {
+    match message {
+        Message::Displays(displays) => layers.retain(|layer| {
+            displays
+                .iter()
+                .any(|d| d.name == layer.display.name && bounds(d) == bounds(&layer.display))
+        }),
+        Message::Apply(None, Annotation::Clear) => layers.clear(),
+        Message::Apply(Some(display), op) => {
+            let i = if let Some(i) = layers.iter().position(|l| l.display.name == display.name) {
+                i
+            } else {
+                if matches!(op, Annotation::Undo { .. }) {
+                    return Ok(());
+                }
+                let existing: u64 = layers.iter().map(|l| pixels(&l.display)).sum();
+                ensure!(
+                    (1..=MAX_OVERLAY_PIXELS - existing).contains(&pixels(&display)),
+                    "annotation overlay exceeds pixel budget"
+                );
+                let overlay = Overlay::new(&display, transparency)?;
+                layers.push(Layer {
+                    display,
+                    marks: Marks::default(),
+                    overlay,
+                    dirty: false,
+                });
+                layers.len() - 1
+            };
+            let layer = &mut layers[i];
+            layer.marks.apply(op);
+            layer.dirty = true;
+        }
+        Message::Apply(None, _) => {}
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn batches_append_to_the_same_stroke_and_undo_removes_it() {
+        let mut marks = Marks::default();
+        let pen = |color| Annotation::Pen {
+            display: "DISPLAY2".into(),
+            id: 7,
+            points: vec![[1, 2]; 64],
+            color,
+        };
+        marks.apply(pen(Some(0x123456)));
+        for _ in 0..40 {
+            marks.apply(pen(Some(0xabcdef)));
+        }
+        assert_eq!(marks.0.len(), 1);
+        assert!(
+            matches!(&marks.0[0].shape, Shape::Pen { points, color: 0x123456 } if points.len() == MAX_ANNOTATION_POINTS)
+        );
+        marks.apply(Annotation::Undo {
+            display: "DISPLAY2".into(),
+            id: 7,
+        });
+        assert!(marks.0.is_empty());
+        marks.apply(pen(None));
+        assert!(matches!(
+            marks.0[0].shape,
+            Shape::Pen {
+                color: DEFAULT_ANNOTATION_COLOR,
+                ..
+            }
+        ));
+    }
+}
