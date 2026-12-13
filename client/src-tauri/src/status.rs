@@ -174,6 +174,8 @@ pub struct HostView {
     pub virtual_display_gpu: Option<String>,
     pub privacy_settings: Option<PrivacySettings>,
     pub prevent_sleep: Option<bool>,
+    pub audio_exclusions: Option<Vec<String>>,
+    pub audio_exclusions_supported: bool,
     /// macOS：远程控制时暂停隔空投送
     pub pause_awdl: Option<AwdlView>,
     /// macOS：还没授予的权限（都授予了、不是 macOS 时为 `None`）
@@ -245,6 +247,10 @@ impl HostView {
             (ServerState::Connected, Some(c)) => Some(format!("{c:06}")),
             _ => None,
         };
+        #[cfg(windows)]
+        let audio_exclusions_supported = crate::host::audio::supports_exclusions();
+        #[cfg(not(windows))]
+        let audio_exclusions_supported = false;
         Self {
             available: hosting,
             runtime,
@@ -273,6 +279,8 @@ impl HostView {
             virtual_display_gpu: h.virtual_display_gpu.clone(),
             privacy_settings: h.privacy_settings,
             prevent_sleep: h.prevent_sleep,
+            audio_exclusions: h.audio_exclusions.clone(),
+            audio_exclusions_supported,
             pause_awdl: awdl(),
             permissions: permissions(hosting),
             windows_to_go: windows_to_go(),
@@ -386,4 +394,25 @@ pub(crate) fn can_uninstall() -> bool {
 #[cfg(not(target_os = "macos"))]
 fn can_uninstall() -> bool {
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn audio_exclusions_reach_settings_in_host_view() {
+        let mut status = AppStatus::default();
+        for exclusions in [
+            Some(vec!["oopz.exe".to_owned(), "Discord.exe".to_owned()]),
+            Some(Vec::new()),
+            None,
+        ] {
+            status.host.audio_exclusions = exclusions.clone();
+            let view = HostView::of(&status, true);
+            let json = serde_json::to_value(&view).unwrap();
+            assert_eq!(json["audioExclusions"], serde_json::json!(exclusions));
+            assert!(json["audioExclusionsSupported"].is_boolean());
+        }
+    }
 }

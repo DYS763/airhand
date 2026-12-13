@@ -433,7 +433,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
               </Dropdown>
             )}
           </div>
-          {s.mode === "desktop" && <AnnotationTools session={s} />}
+          {(s.mode === "desktop" || s.mode === "viewOnly") && <AnnotationTools session={s} />}
           {!s.watching && <div className="menu-anchor">
             <button className={`tb-btn icon ${menu === "keys" ? "on" : ""}`} title={t("session.shortcuts")} onClick={() => toggleMenu("keys")}>
               <IconKeyboard size={17} />

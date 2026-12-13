@@ -397,6 +397,8 @@ function HostPage({ host }: { host: HostState }) {
         </Group>
       )}
 
+      {host.audioExclusions != null && <AudioExclusions host={host} />}
+
       {running && (
         <Group title={t("settings.security")}>
           <Row title={t("host.code")} desc={t("security.codeHint")}>
@@ -428,6 +430,44 @@ function HostPage({ host }: { host: HostState }) {
         </Group>
       )}
     </>
+  );
+}
+
+function AudioExclusions({ host }: { host: HostState }) {
+  const t = useT();
+  const picker = useRef<HTMLInputElement>(null);
+  const running = host.runtime === "running";
+  return (
+    <Group title={t("audioExclusions.title")} foot={t("audioExclusions.hint")}>
+      <Row
+        title={t("audioExclusions.apps")}
+        desc={!host.audioExclusionsSupported ? t("audioExclusions.unsupported") : undefined}
+      >
+        <input
+          ref={picker} type="file" accept=".exe" multiple hidden
+          onChange={(e) => {
+            const add = Array.from(e.currentTarget.files ?? [], (file) => file.name);
+            e.currentTarget.value = "";
+            if (add.length > 0) hostAction({ cmd: "changeAudioExclusions", add, remove: null });
+          }}
+        />
+        <button className="ghost-btn small" disabled={!running || !host.audioExclusionsSupported}
+          onClick={() => picker.current?.click()}>
+          {t("audioExclusions.add")}
+        </button>
+      </Row>
+      {host.audioExclusions?.length === 0 && <Row title={t("audioExclusions.empty")} />}
+      {host.audioExclusions?.map((name) => (
+        <Row key={name} title={<span className="path">{name}</span>}>
+          <button className="danger-ghost small" disabled={!running}
+            aria-label={t("audioExclusions.removeApp", { name })}
+            onClick={() => hostAction({ cmd: "changeAudioExclusions", add: [], remove: name })}>
+            <IconTrash size={14} />
+            {t("audioExclusions.remove")}
+          </button>
+        </Row>
+      ))}
+    </Group>
   );
 }
 

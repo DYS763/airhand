@@ -857,8 +857,10 @@ private fun MainMenu(
     ) {
         val cell = Modifier.weight(1f)
         if (viewing.inputBlocked) {
-            Action(Icons.Outlined.VisibilityOff, stringResource(R.string.view_only_resume), cell, enabled = viewing.pending == null) {
-                onViewing(false)
+            if (!session.viewOnly) {
+                Action(Icons.Outlined.VisibilityOff, stringResource(R.string.view_only_resume), cell, enabled = viewing.pending == null) {
+                    onViewing(false)
+                }
             }
         } else {
             Action(Icons.Outlined.Keyboard, stringResource(R.string.menu_keyboard), cell, enabled = access.effectiveKeyboard, onClick = onKeyboard)

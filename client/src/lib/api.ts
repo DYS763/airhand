@@ -225,6 +225,9 @@ export interface HostState {
     revision: number;
     failed: boolean;
   } | null;
+  /** Windows：从本机共享声音中排除的应用；null 表示尚不可用。 */
+  audioExclusions: string[] | null;
+  audioExclusionsSupported: boolean;
   /** macOS：不自动睡眠 */
   preventSleep: boolean | null;
   /** macOS：远程控制时暂停隔空投送。problem：打开着却没做成（组件不见了 / 要更新 / 没能暂停） */
@@ -249,6 +252,7 @@ export type HostAction =
   | { cmd: "setRemoteTerminal"; on: boolean }
   | { cmd: "setVirtualDisplayGpu"; gpu: string }
   | { cmd: "setPrivacySettings"; change: PrivacyChange }
+  | { cmd: "changeAudioExclusions"; add: string[]; remove: string | null }
   | { cmd: "setPreventSleep"; on: boolean }
   | { cmd: "setAutostart"; on: boolean }
   | { cmd: "startService" }

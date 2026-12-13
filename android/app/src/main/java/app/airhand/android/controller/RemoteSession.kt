@@ -650,7 +650,7 @@ class RemoteSession(
             "extension" -> {
                 if (extension != null) extensionState.value = ExtensionState.fromWire(e.optStringOrNull("state"))
             }
-            "viewOnly" -> if (!viewOnly && os == OsKind.WINDOWS) synchronized(viewingLock) {
+            "viewOnly" -> if (os == OsKind.WINDOWS) synchronized(viewingLock) {
                 val enabled = e.optBoolean("enabled")
                 val mode = _viewing.value
                 _viewing.value = mode.confirmed(enabled)
@@ -669,7 +669,7 @@ class RemoteSession(
                     )
                 }
             }
-            "annotationReady" -> if (!viewOnly && os == OsKind.WINDOWS) synchronized(viewingLock) {
+            "annotationReady" -> if (os == OsKind.WINDOWS) synchronized(viewingLock) {
                 val available = e.optBoolean("available")
                 val detail = e.optStringOrNull("detail")
                 val disabled = detail == "disabledByHost"
@@ -736,7 +736,7 @@ class RemoteSession(
 
     internal fun setViewingOnly(enabled: Boolean): Boolean = synchronized(viewingLock) {
         val mode = _viewing.value
-        if (_phase.value != Phase.Live || mode.confirmed == null || mode.pending != null) return false
+        if (viewOnly || _phase.value != Phase.Live || mode.confirmed == null || mode.pending != null) return false
         if (mode.confirmed == enabled) return true
         val wanted = viewingWanted
         viewingWanted = enabled

@@ -511,6 +511,11 @@ enum Action {
     SetPrivacySettings {
         change: host::virtual_display::settings::Change,
     },
+    #[cfg(windows)]
+    ChangeAudioExclusions {
+        add: Vec<String>,
+        remove: Option<String>,
+    },
     /// macOS：不自动睡眠
     SetPreventSleep {
         on: bool,
@@ -578,6 +583,12 @@ fn do_action(app: &AppHandle, action: Action) {
         Action::SetRemoteTerminal { on } => {
             if let Some(h) = &state.services.lock().unwrap().host {
                 h.set_remote_terminal(&state.hub, on);
+            }
+        }
+        #[cfg(windows)]
+        Action::ChangeAudioExclusions { add, remove } => {
+            if let Some(h) = &state.services.lock().unwrap().host {
+                h.change_audio_exclusions(&state.hub, add, remove);
             }
         }
         #[cfg(windows)]

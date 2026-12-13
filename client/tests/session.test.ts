@@ -689,6 +689,52 @@ test("仅观看：主画面、弹出窗口、快捷键、手柄、剪贴板都�
   assert.deepEqual(new Set(h.calls.map(([cmd]) => cmd)), new Set(["view", "audio", "settings", "disconnect"]));
 });
 
+test("直接仅观看连接可批注，遵守被控端批注开关，重连后重新等待确认", async () => {
+  const h = sessionHarness(async () => granted);
+  const s = h.create("viewOnly");
+  const hello = { type: "hello", hostname: "PC", os: "Windows", platform: "windows",
+    displays: [{ index: 0, name: "left", x: -1920, y: -120, width: 1920, height: 1080 }],
+    current: 0, shown: [0], maxStreams: 1, actions: [], codecs: ["h264"] };
+  const op = { type: "pen", display: "left", id: 1, points: [[1000, 2000]], color: 0x123456 };
+  const sent = () => h.calls.filter(c => c[0] === "annotation");
+
+  await s.start();
+  h.event(hello);
+  assert.equal(s.canAnnotate, false);
+  h.event({ type: "inputPermissions", mouse: true, keyboard: true });
+  h.event({ type: "viewOnly", enabled: true });
+  assert.equal(s.canAnnotate, false);
+  h.event({ type: "annotationReady", available: true });
+  assert.equal(s.canAnnotate, true);
+  s.setAnnotationTool("pen");
+  assert.equal(s.annotationTool, "pen");
+  s.sendAnnotation(op);
+  assert.deepEqual(sent(), [["annotation", 7, op, [-1920, -120, 1920, 1080]]]);
+
+  h.event({ type: "annotationReady", available: false, detail: "disabledByHost" });
+  assert.equal(s.canAnnotate, false);
+  assert.equal(s.annotationTool, null);
+  assert.equal(s.annotationDetail, "disabledByHost");
+  s.sendAnnotation(op);
+  assert.equal(sent().length, 1);
+  h.event({ type: "annotationReady", available: true });
+  assert.equal(s.canAnnotate, true);
+  assert.equal(s.annotationDetail, null);
+  assert.equal(s.input.interactive, false);
+
+  h.event({ type: "closed", reason: { kind: "serverLost" }, retry: true });
+  assert.equal(s.canAnnotate, false);
+  await s.start();
+  h.event(hello);
+  assert.equal(s.annotationAvailable, null);
+  assert.equal(s.canAnnotate, false);
+  h.event({ type: "viewOnly", enabled: true });
+  h.event({ type: "annotationReady", available: true });
+  assert.equal(s.canAnnotate, true);
+  assert.equal(s.input.interactive, false);
+  s.dispose();
+});
+
 test("开始时的画质和要不要声音在连接选项里（对方在握手里就知道），连上之后不再另外发", async () => {
   let opts: any;
   const h = sessionHarness(async (_code, _resume, o) => {
