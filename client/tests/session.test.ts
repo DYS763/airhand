@@ -1166,6 +1166,59 @@ test("被控端静音和声音播放独立；只在对方支持时发送，重�
   assert.equal(s.audioEnabled, true);
 });
 
+test("切到仅观看释放主机静音，恢复控制后重新等待能力通知", () => {
+  const h = sessionHarness();
+  const s = h.session;
+  Object.assign(s, { sid: 7, state: "live", hostPlatform: "windows" });
+  const sent = () => h.calls.filter((c) => c[0] === "hostMute");
+  const report = (on: boolean, failed = false) => s.onEvent({ type: "hostMute", on, failed });
+  s.onEvent({ type: "viewOnly", enabled: false });
+  report(false);
+  s.setHostMute(true);
+  report(true, true);
+  s.setViewOnly(true);
+  assert.equal(s.hostMute, null);
+  assert.equal(s.hostMuteFailed, false);
+  report(true);
+  s.setHostMute(true);
+  s.onEvent({ type: "viewOnly", enabled: true });
+  s.setViewOnly(false);
+  report(false);
+  assert.equal(s.hostMute, null);
+  s.onEvent({ type: "viewOnly", enabled: false });
+  s.setHostMute(true);
+  assert.equal(sent().length, 1);
+  report(false);
+  assert.equal(s.hostMute, false);
+  assert.equal(sent().length, 1);
+  s.setHostMute(true);
+  assert.equal(sent().length, 2);
+});
+
+test("被控端撤回全部输入权限时释放主机静音，保留单项权限时仍可使用", () => {
+  const h = sessionHarness();
+  const s = h.session;
+  Object.assign(s, { sid: 7, state: "live", hostPlatform: "windows" });
+  const sent = () => h.calls.filter((c) => c[0] === "hostMute");
+  s.onEvent({ type: "hostMute", on: false, failed: false });
+  s.onEvent({ type: "inputPermissions", mouse: false, keyboard: true });
+  s.setHostMute(true);
+  assert.equal(sent().length, 1);
+  s.onEvent({ type: "hostMute", on: true, failed: true });
+  s.onEvent({ type: "inputPermissions", mouse: false, keyboard: false });
+  assert.equal(s.hostMute, null);
+  assert.equal(s.hostMuteFailed, false);
+  s.onEvent({ type: "hostMute", on: true, failed: false });
+  s.setHostMute(true);
+  assert.equal(sent().length, 1);
+  s.onEvent({ type: "inputPermissions", mouse: true, keyboard: true });
+  s.setHostMute(true);
+  assert.equal(sent().length, 1);
+  s.onEvent({ type: "hostMute", on: false, failed: false });
+  assert.equal(s.hostMute, false);
+  assert.equal(sent().length, 1);
+});
+
 test("防窥模式：对方说了状态才能开；打开时先显示正在打开；开着时重连在连接选项里带上；对方说没能打开就关掉", async () => {
   let opts: any;
   const h = sessionHarness(async (_code, _resume, o) => {

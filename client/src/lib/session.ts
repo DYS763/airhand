@@ -921,7 +921,7 @@ export class RemoteSession implements GamepadTarget {
         this.recordDiagnostic("encoder", { ...this.encoder });
         break;
       case "hostMute": {
-        if (this.viewOnly || this.application) return;
+        if (this.watching || this.application) return;
         const first = this.hostMute === null;
         this.hostMute = ev.on;
         this.hostMuteFailed = ev.failed;
@@ -943,6 +943,11 @@ export class RemoteSession implements GamepadTarget {
         this.viewOnlyActive = ev.enabled;
         this.viewOnlyPending = false;
         this.viewOnlyWanted = ev.enabled;
+        if (this.watching) {
+          this.hostMute = null;
+          this.hostMuteFailed = false;
+          this.hostMuteWanted = false;
+        }
         if (!this.annotationMode) {
           this.annotationAvailable = null;
           this.annotationDetail = null;
@@ -962,6 +967,9 @@ export class RemoteSession implements GamepadTarget {
         this.syncInput();
         if (this.hostWatching && !wasHostWatching) {
           this.remoteFiles = null;
+          this.hostMute = null;
+          this.hostMuteFailed = false;
+          this.hostMuteWanted = false;
           this.syncMic();
         } else if (wasHostWatching && !this.hostWatching && !this.viewOnly && this.sid !== null) {
           this.command({ cmd: "clipboardSync", sid: this.sid, enabled: this.clipboardSync });
@@ -1711,7 +1719,7 @@ export class RemoteSession implements GamepadTarget {
   }
 
   setHostMute(on: boolean) {
-    if (this.viewOnly || this.application || this.hostMute === null || this.disposed) return;
+    if (this.watching || this.application || this.hostMute === null || this.disposed) return;
     this.hostMuteWanted = on;
     if (this.sid !== null) this.command({ cmd: "hostMute", sid: this.sid, on });
   }
@@ -1793,6 +1801,9 @@ export class RemoteSession implements GamepadTarget {
     if (enabled) {
       for (const input of this.inputs) input.releaseAll();
       this.remoteFiles = null;
+      this.hostMute = null;
+      this.hostMuteFailed = false;
+      this.hostMuteWanted = false;
       this.micEnabled = false;
       this.syncMic();
     }

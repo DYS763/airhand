@@ -536,6 +536,9 @@ impl Desktop {
                 }
             }
             self.out.send(&HostMsg::InputPermissions(input))?;
+            if was_watching && !self.watching() {
+                self.offer_host_mute()?;
+            }
         }
 
         #[cfg(windows)]
@@ -568,6 +571,7 @@ impl Desktop {
             }
             self.mic.wanted = false;
             self.mic.lease = None;
+            self.host_mute = None;
             if let Some(injector) = &mut self.injector {
                 injector.suspend().await;
             }
@@ -935,7 +939,7 @@ impl Desktop {
 
     fn offer_host_mute(&self) -> Result<()> {
         // 仅观看、Wayland 只有屏幕授权时都不能改变本机输出。
-        if self.injector.is_some() && audio::mute::supported() {
+        if !self.watching() && self.injector.is_some() && audio::mute::supported() {
             self.out.send(&HostMsg::HostMute {
                 on: false,
                 failed: false,
@@ -1228,6 +1232,9 @@ impl Platform for Desktop {
                     self.view_only = enabled;
                     self.update_watching(was_watching).await?;
                     self.out.send(&HostMsg::ViewOnly { enabled })?;
+                    if was_watching && !self.watching() {
+                        self.offer_host_mute()?;
+                    }
                 }
                 #[cfg(windows)]
                 self.sync_annotations().await?;
@@ -1277,7 +1284,7 @@ impl Platform for Desktop {
                 }
             }
             Request::HostMute(on) => {
-                if self.view_only || self.injector.is_none() || !audio::mute::supported() {
+                if self.watching() || self.injector.is_none() || !audio::mute::supported() {
                     return Ok(());
                 }
                 if !on {
@@ -1454,7 +1461,10 @@ impl Platform for Desktop {
                     return Ok(None);
                 }
                 let (now, fill_in) = tokio::task::spawn_blocking(|| {
-                    (capture::displays(), virtual_display::virtual_screen().fill_in)
+                    (
+                        capture::displays(),
+                        virtual_display::virtual_screen().fill_in,
+                    )
                 })
                 .await
                 .unwrap_or_default();
@@ -1659,6 +1669,8 @@ mod tests {
             ending::Slot::default(),
             [0; 32],
             SessionMode::Desktop,
+            watch::channel(Policies::default()).1,
+            [0; 32],
         );
         desktop.portal = Some(wayland::Portal::new(Vec::new(), false));
         for request in [

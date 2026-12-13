@@ -216,8 +216,9 @@ async fn e2e_windows_view_only_annotations() {
     })
     .await
     .unwrap();
-    let mut wait_mode = async |watching| {
+    let mut wait_mode = async |watching: bool| {
         tokio::time::timeout(Duration::from_secs(5), async {
+            let mut mute_offered = false;
             loop {
                 if let FromHost::Control(HostMsg::ViewOnly { enabled }) = recv.recv().await.unwrap()
                 {
@@ -226,12 +227,20 @@ async fn e2e_windows_view_only_annotations() {
                 }
             }
             loop {
-                if let FromHost::Control(HostMsg::AnnotationReady { available, detail }) =
-                    recv.recv().await.unwrap()
-                {
-                    assert_eq!(available, watching, "{detail:?}");
-                    break;
+                match recv.recv().await.unwrap() {
+                    FromHost::Control(HostMsg::HostMute { on, failed }) => {
+                        assert!(!watching && !on && !failed);
+                        mute_offered = true;
+                    }
+                    FromHost::Control(HostMsg::AnnotationReady { available, detail }) => {
+                        assert_eq!(available, watching, "{detail:?}");
+                        break;
+                    }
+                    _ => {}
                 }
+            }
+            if !watching && (crate::sysinfo::windows_build() >= 20348) {
+                assert!(mute_offered, "恢复控制后必须重新提供主机静音能力");
             }
         })
         .await
@@ -344,6 +353,24 @@ async fn e2e_windows_view_only_annotations() {
         )
     })
     .await;
+    host.gate()
+        .set_input(session_id, InputSetting::ViewOnly, false);
+    wait_control(&mut recv, |msg| {
+        matches!(msg, HostMsg::InputPermissions(grant) if *grant == InputPermissions::default())
+    })
+    .await;
+    if crate::sysinfo::windows_build() >= 20348 {
+        wait_control(&mut recv, |msg| {
+            matches!(
+                msg,
+                HostMsg::HostMute {
+                    on: false,
+                    failed: false
+                }
+            )
+        })
+        .await;
+    }
     let _ = ctl.send.finish();
 }
 

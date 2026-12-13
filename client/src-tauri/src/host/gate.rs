@@ -27,6 +27,7 @@ pub struct DesktopGate {
     policy_updates: Mutex<()>,
 }
 
+#[derive(Default)]
 pub(super) struct Policies {
     inputs: HashMap<PublicKey, InputPermissions>,
     pub annotations_disabled: bool,
@@ -194,8 +195,7 @@ impl DesktopGate {
                 terminal: a.mode == airhand_proto::handshake::SessionMode::Terminal,
                 application: a.mode == airhand_proto::handshake::SessionMode::Application,
                 extension: matches!(a.mode, airhand_proto::handshake::SessionMode::Extension(_)),
-                view_only: a.mode == airhand_proto::handshake::SessionMode::ViewOnly
-                    || a.view_only,
+                view_only: a.mode == airhand_proto::handshake::SessionMode::ViewOnly || a.view_only,
                 input: Some(input),
                 key: a.key,
             });
