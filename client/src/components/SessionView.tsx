@@ -2,6 +2,7 @@ import {
   type ReactNode,
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -137,6 +138,7 @@ type Menu =
 const MOUSE_ICONS: Record<MouseMode, typeof IconMouse> = { auto: IconMouse, desktop: IconPointer, game: IconGamepad };
 
 export function SessionView({ s }: { s: RemoteSession }) {
+  const hostMuteId = useId();
   // 订阅语言切换（文案直接用导入的 t）
   useT();
   useSession(s);
@@ -193,6 +195,9 @@ export function SessionView({ s }: { s: RemoteSession }) {
 
   const st = s.stats;
   const live = s.state === "live";
+  const notice = s.privacyWarning ? privacyHint(s) : s.notice && noticeText(s.notice, s.hostPlatform);
+  const privacyLabel = s.privacyState === "screenOnly" ? t("privacy.screenOnly")
+    : s.privacyState === "on" ? t("session.privacyOn") : t("session.privacy");
   const detachedApp = s.application && s.isPopped(0);
   useEffect(() => {
     if (s.appPopupBlocked) setToast(t("apps.blocked"));
@@ -538,7 +543,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
               onClick={() => toggleMenu("audio")}
             >
               {s.audioEnabled ? <IconVolume size={17} /> : <IconVolumeOff size={17} />}
-              {s.audioEnabled && s.audioError !== null ? (
+              {(s.audioEnabled && s.audioError !== null) || s.hostMuteFailed ? (
                 <span className="tb-dot warn" />
               ) : (
                 s.audioEnabled && s.avSync && <span className="tb-dot" />
@@ -558,6 +563,25 @@ export function SessionView({ s }: { s: RemoteSession }) {
                     onChange={(e) => s.setAudioEnabled(e.target.checked)}
                   />
                 </label>
+                {s.hostMute !== null && (
+                  <label className="dd-item toggle" htmlFor={hostMuteId}>
+                    <span>
+                      <span id={`${hostMuteId}-label`}>{t("session.hostMute")}</span>
+                      <span id={`${hostMuteId}-hint`} className="muted small block" aria-live="polite">
+                        {t(s.hostMuteFailed ? "audio.hostMuteFailed" : "audio.hostMuteHint")}
+                      </span>
+                    </span>
+                    <input
+                      id={hostMuteId}
+                      aria-labelledby={`${hostMuteId}-label`}
+                      aria-describedby={`${hostMuteId}-hint`}
+                      type="checkbox"
+                      className="switch"
+                      checked={s.hostMute}
+                      onChange={(e) => s.setHostMute(e.target.checked)}
+                    />
+                  </label>
+                )}
                 <label className={`dd-item toggle ${s.audioEnabled ? "" : "disabled"}`}>
                   <span>
                     {t("session.avSync")}
@@ -610,13 +634,13 @@ export function SessionView({ s }: { s: RemoteSession }) {
             // 防窥模式：对方说了它的状态才显示（Windows、macOS 被控端）；开不了的也显示，在菜单里说明为什么
             <div className="menu-anchor">
               <button
-                className={`tb-btn icon ${privacyActive(s) ? "on" : ""}`} aria-expanded={menu === "privacy"}
-                title={s.privacyState === "on" ? t("session.privacyOn") : t("session.privacy")}
-                aria-label={s.privacyState === "on" ? t("session.privacyOn") : t("session.privacy")}
+                className={`tb-btn icon ${s.privacyWanted ? "on" : ""}`} aria-expanded={menu === "privacy"}
+                title={privacyLabel}
+                aria-label={privacyLabel}
                 onClick={() => toggleMenu("privacy")}
               >
-                {privacyActive(s) ? <IconShield size={17} /> : <IconShieldOff size={17} />}
-                {s.privacyState === "failed" ? (
+                {s.privacyWanted ? <IconShield size={17} /> : <IconShieldOff size={17} />}
+                {s.privacyState === "failed" || s.privacyState === "screenOnly" ? (
                   <span className="tb-dot warn" />
                 ) : (
                   s.privacyState === "on" && <span className="tb-dot" />
@@ -632,7 +656,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
                     <input
                       type="checkbox"
                       className="switch"
-                      checked={privacyActive(s)}
+                      checked={s.privacyWanted}
                       disabled={!privacyUsable(s)}
                       onChange={(e) => s.setPrivacy(e.target.checked)}
                     />
@@ -784,10 +808,10 @@ export function SessionView({ s }: { s: RemoteSession }) {
 
         {!live && <SessionOverlay key={s.state} s={s} />}
 
-        {s.notice && (
+        {notice && (
           <button className="notice" onClick={() => { s.dismissNotice(); s.focus(); }}>
             <IconWarn size={16} />
-            <span>{noticeText(s.notice, s.hostPlatform)}</span>
+            <span role={s.privacyWarning ? "alert" : undefined}>{notice}</span>
           </button>
         )}
         {live && !s.viewOnly && s.gamePaused && <div className="lock-hint">{t("session.clickToLock")}</div>}
@@ -976,11 +1000,6 @@ function ExtensionStatus({ s }: { s: RemoteSession }) {
   );
 }
 
-/** 防窥模式开着或者正在打开 */
-function privacyActive(s: RemoteSession): boolean {
-  return s.privacyState === "on" || s.privacyState === "starting";
-}
-
 /** 对方能用选定的防窥方式，设置也允许 */
 function privacyUsable(s: RemoteSession): boolean {
   return s.privacyState !== "unavailable" && s.privacyState !== "notAllowed";
@@ -998,6 +1017,8 @@ function privacyHint(s: RemoteSession): string {
       return t(mac ? "privacy.startingMac" : "privacy.starting");
     case "on":
       return t("privacy.on");
+    case "screenOnly":
+      return t("privacy.screenOnly");
     case "failed":
       return t("privacy.failed", { detail: s.privacyDetail ?? "—" });
     default:

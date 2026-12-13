@@ -27,7 +27,7 @@ use airhand_proto::MAX_STREAMS;
 use airhand_proto::handshake::{ExtensionResolution, SessionMode};
 use airhand_proto::session::{
     ByeReason, DisplayInfo, ExtensionState, HostHello, HostMsg, InputEvent, InputPermissions,
-    MicState, Notice, QualitySettings, StreamView, stricter_short,
+    MicState, Notice, PrivacyState, QualitySettings, StreamView, stricter_short,
 };
 use anyhow::Result;
 use bytes::Bytes;
@@ -326,6 +326,7 @@ struct Desktop {
     #[cfg(windows)]
     annotations: Option<Annotations>,
     sound: Option<AudioSubscription>,
+    host_mute: Option<audio::mute::Lease>,
     /// 从同意控制时起同步，不把等待授权时复制的东西发出去。纯 Wayland 没有 X11 剪贴板。
     clip: Option<ClipSync>,
     clip_tick: Interval,
@@ -345,8 +346,10 @@ struct Desktop {
     privacy_sent: Option<Privacy>,
     extension_sent: Option<ExtensionState>,
     extended_view: ExtendedView,
-    /// 控制端在握手里要了防窥模式：确认了握手才打开（重放的握手消息不能让本机黑屏）
+    /// 控制端在握手里带的重连状态。它和本机的自动防窥策略都要等到确认握手才执行。
     privacy_at_start: bool,
+    /// Windows：确认握手后才能确定本轮是否已手动关闭防窥。
+    wake_deferred: bool,
     /// 会话期间不熄屏、不睡眠
     _awake: Option<Awake>,
     /// macOS：远程控制期间暂停 AWDL（见 `crate::awdl`），控制端确认了握手才拿
@@ -404,6 +407,7 @@ enum Tick {
     Clipboard,
     /// 声音采集打不开（`Some`）/ 恢复了
     Audio(Option<String>),
+    HostMute(bool),
     Permissions,
     Displays,
     #[cfg(target_os = "linux")]
@@ -471,6 +475,7 @@ impl Desktop {
             #[cfg(windows)]
             annotations: None,
             sound: None,
+            host_mute: None,
             clip: None,
             clip_tick: ticker(clipboard::POLL),
             files: senders.files,
@@ -493,6 +498,7 @@ impl Desktop {
             extension_sent: None,
             extended_view: ExtendedView::default(),
             privacy_at_start: false,
+            wake_deferred: false,
             _awake: None,
             #[cfg(target_os = "macos")]
             _wifi: None,
@@ -521,7 +527,7 @@ impl Desktop {
         let was_watching = self.watching();
         let previous = std::mem::replace(&mut self.input_permissions, input);
         if previous != input {
-        self.update_watching(was_watching).await?;
+            self.update_watching(was_watching).await?;
             if !self.watching()
                 && ((previous.mouse && !input.mouse) || (previous.keyboard && !input.keyboard))
             {
@@ -569,7 +575,11 @@ impl Desktop {
             self.presence.view_only();
             self.send_privacy()?;
         } else {
-            self.presence.confirmed(self.session_id);
+            if self.extension.is_none() {
+                self.screens.confirm_desktop(&self.presence, false);
+            } else {
+                self.presence.confirmed(self.session_id, false);
+            }
             if self.injector.is_none() {
                 #[cfg(target_os = "linux")]
                 let injector = match &self.portal {
@@ -878,7 +888,8 @@ impl Desktop {
         let input_missing =
             !self.view_only && session.devices != (wayland::KEYBOARD | wayland::POINTER);
         self.displays = session.displays();
-        self.presence.confirmed(self.session_id);
+        self.presence
+            .confirmed(self.session_id, !self.view_only && self.extension.is_none());
         if !self.view_only && session.devices != 0 {
             self.enable_input(InjectorThread::wayland(session.clone()));
             self.gamepads.confirmed();
@@ -894,6 +905,7 @@ impl Desktop {
         if audio {
             self.subscribe_audio()?;
         }
+        self.offer_host_mute()?;
         Ok(())
     }
 
@@ -918,6 +930,17 @@ impl Desktop {
             self.out.send(&notice(Notice::AudioFailed { detail }))?;
         }
         self.sound = Some(s);
+        Ok(())
+    }
+
+    fn offer_host_mute(&self) -> Result<()> {
+        // 仅观看、Wayland 只有屏幕授权时都不能改变本机输出。
+        if self.injector.is_some() && audio::mute::supported() {
+            self.out.send(&HostMsg::HostMute {
+                on: false,
+                failed: false,
+            })?;
+        }
         Ok(())
     }
 }
@@ -948,8 +971,11 @@ impl Platform for Desktop {
             files.set_paused(self.watching());
         }
         self.privacy_at_start = start.privacy && self.extension.is_none() && !self.watching();
-        let dark = self.privacy_at_start && cfg!(windows);
-        if !dark {
+        self.wake_deferred = cfg!(windows)
+            && !self.watching()
+            && self.extension.is_none()
+            && self.screens.defer_wake(start.privacy);
+        if !self.wake_deferred {
             power::wake_display();
         }
         let (mut displays, codecs, encoder_notice) = tokio::task::spawn_blocking(|| {
@@ -1014,15 +1040,16 @@ impl Platform for Desktop {
             self.portal = Some(wayland::Portal::new(start.view, start.audio));
             self.out
                 .send(&notice(permission_notice((true, !self.view_only))))?;
+        }
         self.out
             .send(&HostMsg::InputPermissions(self.input_permissions))?;
-        if cfg!(windows) {
+
+        #[cfg(windows)]
+        {
             self.out.send(&HostMsg::ViewOnly {
                 enabled: self.view_only,
             })?;
-        }
-        #[cfg(windows)]
-        self.sync_annotations().await?;
+            self.sync_annotations().await?;
         }
         if !waiting && !self.watching() {
             self.enable_input(InjectorThread::new());
@@ -1048,10 +1075,10 @@ impl Platform for Desktop {
         if self.watching() {
             return Ok(());
         }
+        self.offer_host_mute()?;
         let status = mic::probe(self.session_id).await;
         self.send_mic(status)?;
         if self.extension.is_none() {
-            self.send_privacy()?;
             self.send_extension(self.screens.extension(false))?;
         }
         let status = tokio::task::spawn_blocking(gamepad::probe)
@@ -1062,7 +1089,7 @@ impl Platform for Desktop {
     }
 
     /// 控制端确认了握手：是真的在连（重放的握手消息走不到这里），这时才在托盘里显示它、
-    /// 打开它在握手里要的防窥模式（断线重连时接着开着，见 [`virtual_display`]）
+    /// 应用本机的防窥策略和控制端的重连状态（见 [`virtual_display`]）
     fn confirmed(&mut self) {
         if let Some((gate, ip, admitted)) = self.identity.take() {
             gate.admitted(self.session_id, ip, &admitted);
@@ -1073,8 +1100,22 @@ impl Platform for Desktop {
             portal.confirmed(self.view_only);
             return;
         }
-        if !self.watching() {
-            self.presence.confirmed(self.session_id);
+        if self.watching() || self.extension.is_some() {
+            self.presence.confirmed(self.session_id, false);
+        } else {
+            self.screens
+                .confirm_desktop(&self.presence, self.privacy_at_start);
+            // 本轮手动关过防窥，或者握手期间改为禁止：像普通连接一样唤醒。
+            // 尝试防窥但失败时不主动点亮本机屏幕。
+            if self.wake_deferred
+                && self.screens.privacy().is_some_and(|p| {
+                    matches!(p.state, PrivacyState::Off | PrivacyState::NotAllowed)
+                })
+            {
+                power::wake_display();
+            }
+            // 这时才发初始状态，不先发一个 off 把控制端的重连开关清掉。
+            self.privacy_changes.mark_changed();
         }
         #[cfg(windows)]
         if let Some(injector) = &mut self.injector {
@@ -1086,8 +1127,6 @@ impl Platform for Desktop {
         }
         if let Some(size) = self.extension {
             self.screens.set_extension(true, Some(size));
-        } else if self.privacy_at_start {
-            self.screens.set_privacy(true);
         }
         #[cfg(target_os = "macos")]
         {
@@ -1237,11 +1276,31 @@ impl Platform for Desktop {
                     self.subscribe_audio()?;
                 }
             }
+            Request::HostMute(on) => {
+                if self.view_only || self.injector.is_none() || !audio::mute::supported() {
+                    return Ok(());
+                }
+                if !on {
+                    self.host_mute = None;
+                    self.offer_host_mute()?;
+                } else if self.host_mute.is_none() {
+                    match audio::mute::Lease::acquire() {
+                        Ok(lease) => self.host_mute = Some(lease),
+                        Err(e) => {
+                            warn!("can't start muting the audio output: {e:#}");
+                            self.out.send(&HostMsg::HostMute {
+                                on: false,
+                                failed: true,
+                            })?;
+                        }
+                    }
+                }
+            }
             Request::Privacy(on) => {
                 // 请求都在控制端的确认之后，只是可能比 `confirmed` 先处理：打开防窥的会话一定要算数，
                 // 它结束了才会退出防窥（见 ending）
-                self.presence.confirmed(self.session_id);
-                self.privacy_at_start = on;
+                self.presence.confirmed(self.session_id, true);
+                self.privacy_at_start = false; // 手动操作比握手里的状态新
                 self.screens.set_privacy(on);
             }
             Request::Extend(on) => {
@@ -1294,13 +1353,14 @@ impl Platform for Desktop {
             _ = self.clip_tick.tick(), if clipboard_enabled => Tick::Clipboard,
             // 声音采集打不开 / 恢复了（只在控制端开着声音时）
             failure = audio_failure(&mut self.sound) => Tick::Audio(failure),
+            muted = audio::mute::Lease::changed(&mut self.host_mute) => Tick::HostMute(muted),
             _ = self.permission_tick.tick() => Tick::Permissions,
             _ = self.display_tick.tick() => Tick::Displays,
             status = mic_changed(&mut self.mic.lease) => Tick::Mic(status),
             // 只关心别的会话放开了麦克风：自己打开、放开的时候不在等
             _ = self.mic.owner.changed(), if mic_owner_waiting => Tick::MicCheck,
             _ = self.mic.tick.tick(), if self.mic.missing() => Tick::MicCheck,
-            _ = self.privacy_changes.changed(), if privacy_changes_enabled => Tick::Privacy,
+            _ = self.privacy_changes.changed(), if self.identity.is_none() && privacy_changes_enabled => Tick::Privacy,
             // 虚拟显示器改了显示设置：马上重新列出显示器，不等定时检查
             _ = self.display_changes.changed() => Tick::Displays,
             () = awdl_due(&mut self.awdl_tick) => Tick::Awdl,
@@ -1356,6 +1416,12 @@ impl Platform for Desktop {
                     Some(detail) => Notice::AudioFailed { detail },
                     None => Notice::AudioRecovered,
                 }))?;
+            }
+            Tick::HostMute(muted) => {
+                self.out.send(&HostMsg::HostMute {
+                    on: true,
+                    failed: !muted,
+                })?;
             }
             // 例如本机用户在会话中途打开了"辅助功能"：更新（两项都授予时撤下）控制端的提示
             Tick::Permissions => {

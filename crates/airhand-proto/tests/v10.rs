@@ -70,7 +70,7 @@ fn signal_and_handshake_layout() {
             mode: SessionMode::Desktop,
             view_only: false,
         },
-        "8602625043615785181e190fa0190438f500f580",
+        "8603625043615785181e190fa0190438f500f580",
     );
     // 终端会话：后面还有一项，没开的防窥模式照样写成 false
     golden(
@@ -85,7 +85,7 @@ fn signal_and_handshake_layout() {
             mode: SessionMode::Terminal,
             view_only: false,
         },
-        "8802625043615785181e190fa0190438f500f480f4f5",
+        "8803625043615785181e190fa0190438f500f480f4f5",
     );
     golden(
         ControllerIntro {
@@ -99,7 +99,7 @@ fn signal_and_handshake_layout() {
             mode: SessionMode::Application,
             view_only: false,
         },
-        "8802625043615785181e190fa0190438f500f480f402",
+        "8803625043615785181e190fa0190438f500f480f402",
     );
     golden(
         ControllerIntro {
@@ -113,7 +113,7 @@ fn signal_and_handshake_layout() {
             mode: SessionMode::ViewOnly,
             view_only: false,
         },
-        "8802625043615785181e190fa0190438f500f580f403",
+        "8803625043615785181e190fa0190438f500f580f403",
     );
     golden(
         SessionMode::Extension(airhand_proto::handshake::ExtensionResolution {
@@ -144,28 +144,28 @@ fn signal_and_handshake_layout() {
             mode: SessionMode::Desktop,
             view_only: false,
         },
-        "8702625043615785181e190fa0190438f500f580f5",
+        "8703625043615785181e190fa0190438f500f580f5",
     );
     golden(
         HostVerdict {
             version: SESSION_VERSION,
             refused: None,
         },
-        "8102",
+        "8103",
     );
     golden(
         HostVerdict {
             version: SESSION_VERSION,
             refused: Some(Refusal::PairingRequired),
         },
-        "820201",
+        "820301",
     );
     golden(
         HostVerdict {
             version: SESSION_VERSION,
             refused: Some(Refusal::TerminalUnavailable),
         },
-        "820202",
+        "820302",
     );
     golden(Confirm::default(), "a0");
 }
@@ -297,7 +297,22 @@ fn session_messages_layout() {
         },
         "820e82056178",
     );
+    golden(
+        HostMsg::Privacy {
+            state: PrivacyState::ScreenOnly,
+            detail: None,
+        },
+        "820e8106",
+    );
     golden(ControllerMsg::Privacy { on: true }, "820d81f5");
+    golden(ControllerMsg::HostMute { on: true }, "821181f5");
+    golden(
+        HostMsg::HostMute {
+            on: true,
+            failed: false,
+        },
+        "821682f5f4",
+    );
     golden(ControllerMsg::Extend { on: true }, "820f81f5");
     golden(ControllerMsg::Extend { on: false }, "820f81f4");
     golden(

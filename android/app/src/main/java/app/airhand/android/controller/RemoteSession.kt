@@ -141,6 +141,9 @@ class RemoteSession(
     private val controlsBlocked get() = viewOnly || viewingWanted || _viewing.value.let { it.inputBlocked || it.hostWatching }
     val cursor = MutableStateFlow(CursorState())
     val audioOn = MutableStateFlow(app.settings.value.audio)
+    data class HostMute(val on: Boolean, val failed: Boolean)
+    val hostMute = MutableStateFlow<HostMute?>(null)
+    @Volatile private var hostMuteWanted = false
     val avSyncOn = MutableStateFlow(app.settings.value.avSync)
 
     /** 锁定鼠标：鼠标一直只发移动了多少、不发位置（被控端隐藏光标时会自动这样，这是手动打开的） */
@@ -358,6 +361,7 @@ class RemoteSession(
                         sid = -1
                         resetViewing()
                     }
+                    hostMute.value = null
                     extensionState.value = null
                     resetPrivacy()
                     resetGamepads()
@@ -450,6 +454,7 @@ class RemoteSession(
         sid = ok.getInt("sid")
         // 光标的槽位是被控端为一个会话分配的：新的会话从头开始
         cursorSlots.clear()
+        hostMute.value = null
         // 防窥模式：对方在 Hello 之后重新说（要不要开着已经在握手里告诉它了）；手柄也是
         resetPrivacy()
         resetGamepads()
@@ -670,7 +675,13 @@ class RemoteSession(
                 val disabled = detail == "disabledByHost"
                 if (detail != null && !disabled) Log.w(TAG, "Windows annotations: $detail")
                 _viewing.value = _viewing.value.availability(available, disabled)
-
+            }
+            "hostMute" -> {
+                if (viewOnly) return
+                val state = HostMute(e.optBoolean("on"), e.optBoolean("failed"))
+                val first = hostMute.value == null
+                hostMute.value = state
+                if (first && hostMuteWanted && !state.on) setHostMute(true) else hostMuteWanted = state.on
             }
             "privacy" -> {
                 if (mode != Mode.CONTROL) return
@@ -944,8 +955,14 @@ class RemoteSession(
         if (on) startAudio() else stopAudio()
     }
 
+    fun setHostMute(on: Boolean) {
+        if (viewOnly || hostMute.value == null) return
+        hostMuteWanted = on
+        command { Commands.hostMute(it, on) }
+    }
+
     /**
-     * 打开 / 关闭对方的防窥模式：对方所有的显示器黑屏、键盘鼠标不起作用，只有控制端看得到、操作得了。
+     * 打开 / 关闭对方的防窥模式。实际保护范围由对方的 privacy 状态说明。
      * 先显示成正在打开 / 已关闭，对方换好了再说（Windows 换成虚拟显示器要几秒）。对方还没说它的状态时只记下来
      */
     fun setPrivacy(on: Boolean) {

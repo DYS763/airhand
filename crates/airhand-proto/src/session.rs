@@ -161,7 +161,7 @@
 //!
 //! # 防窥模式
 //!
-//! 控制端可以让被控端隐藏本机桌面、阻止本机键盘鼠标操作。具体方式由被控端选择
+//! 控制端可以让被控端隐藏本机桌面，默认同时阻止本机键盘鼠标操作。具体方式由被控端选择
 //! （Windows 物理屏幕隔离或隐私屏保、允许了"辅助功能"的 macOS 被控端）：
 //!
 //! * 被控端在 [`HostMsg::Hello`] 之后发 [`HostMsg::Privacy`]，说明现在能不能开、开着没有（[`PrivacyState`]），
@@ -314,14 +314,23 @@ pub enum HostMsg {
     /// 设备操作会话的唯一回复，不发 Hello 或媒体。
     #[n(21)]
     DeviceAction(#[n(0)] DeviceActionStatus),
-    /// Windows 被控端在 Hello 后公布支持，模式改变后再次确认。
+    /// 支持本机输出静音的被控端先发一次（两个值都是 false）。`on` 是本会话的请求，
+    /// `failed` 表示请求还在，但没能静音，正在重试。多个会话都请求时，最后一个释放才恢复。
     #[n(22)]
+    HostMute {
+        #[n(0)]
+        on: bool,
+        #[n(1)]
+        failed: bool,
+    },
+    /// Windows 被控端在 Hello 后公布支持，模式改变后再次确认。
+    #[n(23)]
     ViewOnly {
         #[n(0)]
         enabled: bool,
     },
     /// Windows 被控端的批注覆盖层是否可用。
-    #[n(23)]
+    #[n(24)]
     AnnotationReady {
         #[n(0)]
         available: bool,
@@ -330,7 +339,7 @@ pub enum HostMsg {
         detail: Option<String>,
     },
     /// Independent permissions granted by the host for this controller.
-    #[n(24)]
+    #[n(25)]
     InputPermissions(#[n(0)] InputPermissions),
 }
 
@@ -461,7 +470,7 @@ impl InputPermissions {
 fn annotation_status_is_compatible_with_older_peers() {
     #[derive(Encode, Decode)]
     enum OldHostMsg {
-        #[n(23)]
+        #[n(24)]
         AnnotationReady {
             #[n(0)]
             available: bool,
@@ -503,6 +512,8 @@ open_enum! {
         On = 4 => "on",
         /// 刚才没能打开（已经恢复原样），detail 给出原因
         Failed = 5 => "failed",
+        /// 桌面已遮盖，但本机键鼠也能操作（Windows 隐私屏保优先使用 USB HID）。
+        ScreenOnly = 6 => "screenOnly",
     }
 }
 
@@ -573,6 +584,7 @@ impl HostMsg {
             | HostMsg::MediaPath { .. }
             | HostMsg::Mic { .. }
             | HostMsg::Privacy { .. }
+            | HostMsg::HostMute { .. }
             | HostMsg::Extension { .. }
             | HostMsg::Gamepad { .. }
             | HostMsg::Rumble { .. }
@@ -924,7 +936,7 @@ pub enum ControllerMsg {
         #[n(0)]
         text: String,
     },
-    /// 开启/关闭被控端声音（开始时开不开在握手里，见 [`crate::handshake::ControllerIntro`]）
+    /// 开启/关闭声音传输（开始时开不开在握手里，见 [`crate::handshake::ControllerIntro`]）
     #[n(8)]
     Audio {
         #[n(0)]
@@ -970,14 +982,20 @@ pub enum ControllerMsg {
         #[n(0)]
         id: Option<u32>,
     },
-    /// 切换当前会话的仅观看模式。
+    /// 仅静音被控端的默认输出，不改变声音传输。只在收到 [`HostMsg::HostMute`] 后发送，断开时自动释放。
     #[n(17)]
+    HostMute {
+        #[n(0)]
+        on: bool,
+    },
+    /// 切换当前会话的仅观看模式。
+    #[n(18)]
     ViewOnly {
         #[n(0)]
         enabled: bool,
     },
     /// 当前桌面上的批注。bounds 是控制端看到的 [x, y, 宽, 高]，换屏后可据此丢弃旧请求。
-    #[n(18)]
+    #[n(19)]
     Annotation {
         #[n(0)]
         op: Annotation,
@@ -1124,6 +1142,7 @@ impl ControllerMsg {
             | Self::View { .. }
             | Self::Application { .. }
             | Self::Audio { .. }
+            | Self::HostMute { .. }
             | Self::Direct(_)
             | Self::Mic { .. }
             | Self::Privacy { .. }
@@ -1873,8 +1892,13 @@ mod tests {
             json!(["noDevice", "ready"])
         );
         assert_eq!(
-            serde_json::to_value([PrivacyState::NotAllowed, PrivacyState::On]).unwrap(),
-            json!(["notAllowed", "on"])
+            serde_json::to_value([
+                PrivacyState::NotAllowed,
+                PrivacyState::On,
+                PrivacyState::ScreenOnly
+            ])
+            .unwrap(),
+            json!(["notAllowed", "on", "screenOnly"])
         );
         assert_eq!(
             serde_json::to_value(StreamView {

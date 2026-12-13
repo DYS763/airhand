@@ -231,7 +231,7 @@ fun PhoneSession(
     var confirmExit by remember { mutableStateOf(false) }
     var dismissed by remember { mutableStateOf(setOf<String>()) }
     // 防窥模式没能打开：菜单关着时也要让用户知道（关掉提示之后再失败一次时重新显示）
-    LaunchedEffect(privacy) { if (privacy != PrivacyState.FAILED) dismissed = dismissed - PRIVACY_NOTICE }
+    LaunchedEffect(privacy, privacyDetail) { dismissed = dismissed - PRIVACY_NOTICE }
     LaunchedEffect(failedDecoder) {
         if (failedDecoder == null) dismissed = dismissed.filterNot { it.startsWith("decoder:") }.toSet()
     }
@@ -371,7 +371,14 @@ fun PhoneSession(
                     "decoder:${it.wire}" to if (it == quality.codec) ctx.getString(R.string.decoder_failed, it.label)
                     else ctx.getString(R.string.decoder_fallback, it.label, quality.codec.label)
                 },
-                (PRIVACY_NOTICE to ctx.getString(R.string.privacy_failed, privacyDetail ?: "—")).takeIf { privacy == PrivacyState.FAILED },
+                when {
+                    privacy == PrivacyState.SCREEN_ONLY -> PRIVACY_NOTICE to ctx.getString(R.string.privacy_screen_only)
+                    privacy == PrivacyState.FAILED -> PRIVACY_NOTICE to ctx.getString(R.string.privacy_failed, privacyDetail ?: "—")
+                    // 只有自动开启或重连时尝试过才带原因，单纯没装驱动不打扰。
+                    privacy == PrivacyState.UNAVAILABLE && privacyDetail != null ->
+                        PRIVACY_NOTICE to ctx.getString(if (os == OsKind.MAC) R.string.privacy_unavailable_mac else R.string.privacy_unavailable)
+                    else -> null
+                },
                 ("annotation" to ctx.getString(if (viewing.annotationsDisabledByHost) R.string.pen_disabled_by_host else R.string.pen_unavailable))
                     .takeIf { live && viewing.annotationMode && viewing.pending == null && viewing.annotationReady == false },
             ).filter { it.first !in dismissed }
@@ -800,6 +807,7 @@ private fun MainMenu(
     val video by session.videoSize.collectAsState()
     val encoder by session.encoder.collectAsState()
     val audioOn by session.audioOn.collectAsState()
+    val hostMute by session.hostMute.collectAsState()
     val avSyncOn by session.avSyncOn.collectAsState()
     val mouseLock by session.mouseLock.collectAsState()
     val hostOs by session.hostOs.collectAsState()
@@ -912,6 +920,14 @@ private fun MainMenu(
         Action(Icons.AutoMirrored.Outlined.HelpOutline, stringResource(R.string.menu_help), cell) { onPage(Page.HELP) }
     }
     if (privacy != null) Privacy(session, session.os)
+    hostMute?.let {
+        ToggleRow(
+            title = stringResource(R.string.host_mute),
+            desc = stringResource(if (it.failed) R.string.host_mute_failed else R.string.host_mute_desc),
+            checked = it.on,
+            onChange = session::setHostMute,
+        )
+    }
     ToggleRow(
         title = stringResource(R.string.av_sync),
         desc = stringResource(R.string.av_sync_desc),
@@ -1551,6 +1567,7 @@ private fun Privacy(session: RemoteSession, os: OsKind) {
         PrivacyState.NOT_ALLOWED -> stringResource(R.string.privacy_not_allowed)
         PrivacyState.STARTING -> stringResource(if (mac) R.string.privacy_starting_mac else R.string.privacy_starting)
         PrivacyState.ON -> stringResource(R.string.privacy_on)
+        PrivacyState.SCREEN_ONLY -> stringResource(R.string.privacy_screen_only)
         PrivacyState.FAILED -> stringResource(R.string.privacy_failed, detail ?: "—")
         PrivacyState.OFF -> stringResource(if (mac) R.string.privacy_off_mac else R.string.privacy_off)
     }

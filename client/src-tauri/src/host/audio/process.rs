@@ -260,6 +260,8 @@ impl Source {
                     client,
                     capture,
                     conv,
+                    process: true,
+                    _com: super::Com::init()?,
                 },
                 process,
                 _ready: ready,

@@ -47,6 +47,9 @@ final class RemoteSession {
     private(set) var notices: [String: Notice] = [:]
     private(set) var videoSize: CGSize?
     private(set) var audioOn: Bool
+    private(set) var hostMute: Bool?
+    private(set) var hostMuteFailed = false
+    @ObservationIgnored private var hostMuteWanted = false
     private(set) var avSyncOn: Bool
     /// 锁定鼠标：一直只发移动了多少（被控端隐藏光标时会自动这样，这是手动打开的）
     var mouseLock = false
@@ -227,6 +230,7 @@ final class RemoteSession {
                 // 对方还没重新说它的防窥模式（要不要开着留着，重连时告诉它）
                 main {
                     self.stats = nil
+                    self.hostMute = nil
                     self.privacyState = nil
                     self.extensionState = nil
                     self.privacyDetail = nil
@@ -304,6 +308,8 @@ final class RemoteSession {
             if !self.grantOs.isEmpty { self.hostOs = self.grantOs }
             self.micState = nil
             self.micOn = false
+            self.hostMute = nil
+            self.hostMuteFailed = false
             // 防窥模式：对方在 Hello 之后重新说（要不要开着已经在握手里告诉它了）；手柄也是
             self.privacyState = nil
             self.extensionState = nil
@@ -481,18 +487,34 @@ final class RemoteSession {
             guard extensionSize != nil else { return }
             let state = ExtensionState.fromWire(e.str("state"))
             main { self.extensionState = state }
+        case "hostMute":
+            guard !requestedViewOnly else { return }
+            let on = e.bool("on"), failed = e.bool("failed")
+            main {
+                let first = self.hostMute == nil
+                self.hostMute = on
+                self.hostMuteFailed = failed
+                if first && self.hostMuteWanted && !on { self.setHostMute(true) }
+                else { self.hostMuteWanted = on }
+            }
         case "privacy":
             guard !requestedViewOnly, extensionSize == nil else { return }
             let state = PrivacyState.fromWire(e.str("state"))
             let detail = e.str("detail")
             main {
                 let was = self.privacyState
+                let previousDetail = self.privacyDetail
                 // 开关跟着对方说的变：别的控制端打开 / 关掉了、没能打开，都以对方的为准
                 self.privacyWanted = state.active
                 self.privacyState = state
                 self.privacyDetail = detail
+                if state == .screenOnly, was != state { self.app?.show(L.t("privacy_screen_only")) }
                 // 没能打开（Windows 换虚拟显示器要几秒，用户可能已经关了菜单）：提示一下
                 if state == .failed, was != .failed { self.app?.show(L.t("privacy_failed", detail ?? "—")) }
+                // 自动开启或重连时尝试过才带原因，单纯缺权限或驱动不打扰。
+                if state == .unavailable, detail != nil, was != state || previousDetail != detail {
+                    self.app?.show(L.t(self.os == .mac ? "privacy_unavailable_mac" : "privacy_unavailable"))
+                }
             }
         case "gamepad":
             guard !requestedViewOnly else { return }
@@ -627,6 +649,12 @@ final class RemoteSession {
         command { Commands.display($0, index) }
     }
 
+    func setHostMute(_ on: Bool) {
+        guard !viewOnly, hostMute != nil else { return }
+        hostMuteWanted = on
+        command { Commands.hostMute($0, on) }
+    }
+
     func setAudio(_ on: Bool) {
         audioOn = on
         if on { startAudio() } else { stopAudio() }
@@ -723,7 +751,7 @@ final class RemoteSession {
 
     // ── 防窥模式 ──
 
-    /// 打开 / 关闭对方的防窥模式：对方所有的显示器黑屏、键盘鼠标不起作用，只有控制端看得到、操作得了。
+    /// 打开 / 关闭对方的防窥模式。实际保护范围由对方的 privacy 状态说明。
     /// 先显示成正在打开 / 已关闭，对方换好了再说（Windows 换成虚拟显示器要几秒）。对方还没说它的状态时只记下来
     func setPrivacy(_ on: Bool) {
         guard !viewOnly, extensionSize == nil else { return }

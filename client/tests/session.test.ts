@@ -93,6 +93,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any, clipboa
           : c.cmd === "privacy" || c.cmd === "extend" ? [c.cmd, c.sid, c.on]
           : c.cmd === "viewOnly" ? [c.cmd, c.sid, c.enabled]
           : c.cmd === "annotation" ? [c.cmd, c.sid, c.op, plain(c.bounds)]
+          : c.cmd === "hostMute" ? [c.cmd, c.sid, c.on]
           : c.cmd === "view" ? [c.cmd, c.sid, plain(c.streams)]
           : c.cmd === "application" ? [c.cmd, c.sid, c.window]
           : [c.cmd, c.sid],
@@ -658,6 +659,9 @@ test("仅观看：主画面、弹出窗口、快捷键、手柄、剪贴板都�
   s.setGamepadEnabled(true);
   s.gamepadInput([{ type: "gamepad", pad: 0, buttons: 1 }], true);
   h.event({ type: "privacy", state: "on" });
+  h.event({ type: "hostMute", on: false, failed: false });
+  s.setHostMute(true);
+  assert.equal(s.hostMute, null);
   h.event({ type: "extension", state: "off" });
   h.event({ type: "mic", state: "ready" });
   h.event({ type: "clipboardFiles", clip: 1, items: [] });
@@ -1119,6 +1123,49 @@ test("扩展屏独立握手，保留分辨率，不能开启防窥或切回主�
   assert.equal(h.calls.some((c) => ["view", "privacy", "extend"].includes(c[0])), false);
 });
 
+test("被控端静音和声音播放独立；只在对方支持时发送，重连等待新会话确认支持", async () => {
+  const h = sessionHarness();
+  const s = h.session;
+  const sent = () => h.calls.filter((c) => c[0] === "hostMute");
+  const report = (on: boolean, failed = false) => h.event({ type: "hostMute", on, failed });
+  let connecting = s.start();
+  h.resolve();
+  await connecting;
+  s.setHostMute(true);
+  assert.deepEqual(sent(), []);
+  report(false);
+  assert.deepEqual(sent(), []);
+  s.setHostMute(true);
+  assert.deepEqual(sent(), [["hostMute", 7, true]]);
+  report(true, true);
+  assert.equal(s.hostMuteFailed, true);
+  report(true);
+  assert.equal(s.hostMuteFailed, false);
+  s.setAudioEnabled(false);
+  s.setAudioEnabled(true);
+  assert.equal(s.hostMute, true);
+  assert.equal(sent().length, 1);
+
+  // 能力通知可以在 connect 返回前或后到达。两种顺序都只补发一次。
+  for (const early of [true, false]) {
+    const before = sent().length;
+    s.sid = null;
+    connecting = s.start();
+    assert.equal(s.hostMute, null);
+    if (early) report(false);
+    assert.equal(sent().length, before);
+    h.resolve();
+    await connecting;
+    if (!early) report(false);
+    report(true);
+    assert.deepEqual(sent().slice(before), [["hostMute", 7, true]]);
+  }
+  s.setHostMute(false);
+  report(false);
+  assert.deepEqual(sent().at(-1), ["hostMute", 7, false]);
+  assert.equal(s.audioEnabled, true);
+});
+
 test("防窥模式：对方说了状态才能开；打开时先显示正在打开；开着时重连在连接选项里带上；对方说没能打开就关掉", async () => {
   let opts: any;
   const h = sessionHarness(async (_code, _resume, o) => {
@@ -1143,6 +1190,11 @@ test("防窥模式：对方说了状态才能开；打开时先显示正在打�
   h.event({ type: "privacy", state: "on", detail: null });
   assert.equal(s.privacyWanted, true);
 
+  // USB HID 就绪后只遮屏，不再声称对方的键鼠已停用；仍按开启状态重连。
+  h.event({ type: "privacy", state: "screenOnly", detail: null });
+  assert.equal(s.privacyWarning, true);
+  assert.equal(s.privacyWanted, true);
+
   // 断线重连：在握手里就告诉对方接着开着，状态等对方重新说
   await s.start();
   assert.equal(opts.privacy, true);
@@ -1153,8 +1205,36 @@ test("防窥模式：对方说了状态才能开；打开时先显示正在打�
   h.event({ type: "privacy", state: "failed", detail: "the virtual display didn't show up" });
   assert.equal(s.privacyWanted, false);
   assert.equal(s.privacyDetail, "the virtual display didn't show up");
+  assert.equal(s.privacyWarning, true);
   await s.start();
   assert.equal(opts.privacy, false);
+  assert.equal(s.privacyWarning, false);
+});
+
+test("防窥策略由对方执行：自动开启只同步状态，失败提示不覆盖其他提示", async () => {
+  const h = sessionHarness(async () => granted);
+  const s = h.session;
+  await s.start();
+  h.event({ type: "privacy", state: "starting", detail: null });
+  h.event({ type: "privacy", state: "screenOnly", detail: null });
+  assert.equal(s.privacyWarning, true);
+  h.event({ type: "privacy", state: "on", detail: null });
+  assert.equal(s.privacyWarning, false);
+  assert.equal(s.privacyWanted, true);
+  assert.equal(h.calls.some((c) => c[0] === "privacy"), false);
+  h.event({ type: "privacy", state: "unavailable", detail: null });
+  assert.equal(s.privacyWarning, false);
+  s.notice = { kind: "noDisplays" };
+  h.event({ type: "privacy", state: "unavailable", detail: "missing driver" });
+  assert.equal(s.privacyWarning, true);
+  s.dismissNotice();
+  assert.equal(s.privacyWarning, false);
+  assert.equal(s.notice.kind, "noDisplays");
+  h.event({ type: "privacy", state: "failed", detail: "wireless display in use" });
+  assert.equal(s.privacyWarning, true);
+  h.event({ type: "privacy", state: "notAllowed", detail: null });
+  assert.equal(s.privacyWarning, false);
+  assert.equal(s.privacyWanted, false);
 });
 
 test("stale completion cannot finish a newer attempt", () => {

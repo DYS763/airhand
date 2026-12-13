@@ -311,6 +311,7 @@ mod tests {
             audio: false,
             view: Vec::new(),
             privacy: false,
+            mode: airhand_proto::handshake::SessionMode::Desktop,
             view_only: false,
         };
         let ip = std::net::Ipv4Addr::LOCALHOST.into();

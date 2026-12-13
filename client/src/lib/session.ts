@@ -18,8 +18,8 @@
 // * 只有当前正在查看的会话播放声音，其余会话通知被控端停止采集声音；
 // * 本机麦克风（可选，默认关）：也只发给当前正在查看的会话，被控端放进它的虚拟麦克风（见 mic.ts）；
 // * 本机的手柄（对方说了能接时，默认开）：只交给正在操作的会话，对方插成虚拟的 Xbox 360 手柄，游戏让它震动时这里跟着震（见 gamepad.ts）；
-// * 防窥模式（可选，默认关，Windows、macOS 被控端）：对方的桌面被隔离或遮住、键盘鼠标
-//   不起作用。开关跟着这个标签走：断线重连时在连接选项里带上，对方一直保持防窥；
+// * 防窥模式（Windows、macOS 被控端）：对方决定是否允许、是否自动开启。开关是被控端整台电脑
+//   共享的状态，断线重连时在连接选项里带上，不当成控制端偏好保存；
 // * 音画同步（可选）：按采集时间把画面推迟到与声音对齐后再解码显示，见 avsync.ts（也在 Worker 里）。
 import {
   api,
@@ -314,6 +314,10 @@ export class RemoteSession implements GamepadTarget {
   }
   /** 播放远程声音（用户开关；实际只在当前查看的会话上播放） */
   audioEnabled = true;
+  /** 对方报告本会话的静音请求，null = 还没收到或不支持。和本机播放、标签页前后台无关。 */
+  hostMute: boolean | null = null;
+  hostMuteFailed = false;
+  private hostMuteWanted = false;
   /** 音画同步开关（用户设置；实际只在播放声音时生效） */
   avSync = false;
   /** 对方能不能接本机的麦克风（hello 之后对方会说）；对方的版本旧、还没说时为 null：不显示麦克风 */
@@ -328,6 +332,8 @@ export class RemoteSession implements GamepadTarget {
   privacyState: PrivacyState | null = null;
   /** 没能打开防窥的原因（英文技术信息） */
   privacyDetail: string | null = null;
+  /** 提示防窥失败或只遮挡画面，用户无需打开菜单。单独提示，不覆盖其他问题。 */
+  privacyWarning = false;
   /** 要防窥模式（开关）：重连时在连接选项里带上，对方就一直保持防窥。跟着对方说的状态变 */
   privacyWanted = false;
   /** 状态由被控端确认；分辨率在首次连接和重连的握手中保持不变。 */
@@ -632,6 +638,8 @@ export class RemoteSession implements GamepadTarget {
     // 在连接之前清掉旧提示：被控端紧跟在 Hello 后面发的提示可能比 connect 的返回值先到
     this.notice = null;
     this.audioError = null;
+    this.hostMute = null;
+    this.hostMuteFailed = false;
     // 新的会话：对方在 hello 之后重新说它能不能接麦克风，打开了的话那时再告诉它
     this.micState = null;
     this.micDetail = null;
@@ -639,6 +647,7 @@ export class RemoteSession implements GamepadTarget {
     // 防窥模式也一样：对方重新说。要不要在握手里就告诉它（下面的连接选项）
     this.privacyState = null;
     this.privacyDetail = null;
+    this.privacyWarning = false;
     this.extensionState = null;
     // 手柄也是：对方说了能接才发
     this.gamepadState = null;
@@ -709,6 +718,8 @@ export class RemoteSession implements GamepadTarget {
     if (audio) this.audio.enable();
     this.applySyncState();
     this.syncAudio();
+    // 静音能力可能比 connect 的返回值先到，拿到 sid 才能恢复请求。
+    if (this.hostMute === false && this.hostMuteWanted) this.setHostMute(true);
     this.emit();
     this.onConnected?.(this);
   }
@@ -909,6 +920,15 @@ export class RemoteSession implements GamepadTarget {
         this.encoder = { codec: ev.codec, name: ev.name, hardware: ev.hardware, width: ev.width, height: ev.height };
         this.recordDiagnostic("encoder", { ...this.encoder });
         break;
+      case "hostMute": {
+        if (this.viewOnly || this.application) return;
+        const first = this.hostMute === null;
+        this.hostMute = ev.on;
+        this.hostMuteFailed = ev.failed;
+        if (first && this.hostMuteWanted && !ev.on) this.setHostMute(true);
+        else this.hostMuteWanted = ev.on;
+        break;
+      }
       case "mic":
         if (this.viewOnly) return;
         this.micState = ev.state;
@@ -966,8 +986,9 @@ export class RemoteSession implements GamepadTarget {
         this.privacyState = ev.state;
         this.recordDiagnostic("privacy", { state: ev.state });
         this.privacyDetail = ev.detail;
+        this.privacyWarning = ev.state === "screenOnly" || ev.state === "failed" || (ev.state === "unavailable" && !!ev.detail);
         // 开关跟着对方说的变：别的控制端打开 / 关掉了、没能打开，都以对方的为准
-        this.privacyWanted = ev.state === "on" || ev.state === "starting";
+        this.privacyWanted = ev.state === "on" || ev.state === "screenOnly" || ev.state === "starting";
         break;
       case "extension": {
         if (!this.extension) return;
@@ -1640,6 +1661,7 @@ export class RemoteSession implements GamepadTarget {
       this.command({ cmd: "privacy", sid: this.sid, on });
       this.privacyState = on ? "starting" : "off";
       this.privacyDetail = null;
+      this.privacyWarning = false;
     }
     this.emit();
   }
@@ -1686,6 +1708,12 @@ export class RemoteSession implements GamepadTarget {
     if (v && this.notice?.kind === "noOpus") this.notice = null;
     this.syncAudio();
     this.emit();
+  }
+
+  setHostMute(on: boolean) {
+    if (this.viewOnly || this.application || this.hostMute === null || this.disposed) return;
+    this.hostMuteWanted = on;
+    if (this.sid !== null) this.command({ cmd: "hostMute", sid: this.sid, on });
   }
 
   /** 音画同步开关：打开后画面会推迟到与声音对齐（操作反馈也会跟着变慢） */
@@ -2105,6 +2133,11 @@ export class RemoteSession implements GamepadTarget {
   }
 
   dismissNotice() {
+    if (this.privacyWarning) {
+      this.privacyWarning = false;
+      this.emit();
+      return;
+    }
     if (this.notice?.kind === "awdl" || this.notice?.kind === "windowsToGo") this.dismissedTips.add(this.notice.kind);
     this.notice = null;
     this.emit();

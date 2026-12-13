@@ -186,6 +186,8 @@ object Commands {
     fun display(sid: Int, index: Int): JSONObject = cmd("display", sid).put("index", index)
     fun extend(sid: Int, on: Boolean): JSONObject = cmd("extend", sid).put("on", on)
     fun audio(sid: Int, enabled: Boolean): JSONObject = cmd("audio", sid).put("enabled", enabled)
+    fun hostMute(sid: Int, on: Boolean): JSONObject = cmd("hostMute", sid).put("on", on)
+
     fun viewOnly(sid: Int, enabled: Boolean): JSONObject = cmd("viewOnly", sid).put("enabled", enabled)
 
     internal fun annotation(sid: Int, op: AnnotationOp): JSONObject {
@@ -205,7 +207,6 @@ object Commands {
         }
         return cmd("annotation", sid).put("op", json).put("bounds", bounds ?: JSONObject.NULL)
     }
-
     /** 打开 / 关闭对方的防窥模式（对方说过它的状态之后才有用，见 [RemoteSession.setPrivacy]） */
     fun privacy(sid: Int, on: Boolean): JSONObject = cmd("privacy", sid).put("on", on)
     fun clipboard(sid: Int, text: String): JSONObject = cmd("clipboard", sid).put("text", text)

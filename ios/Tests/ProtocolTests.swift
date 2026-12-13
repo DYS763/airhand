@@ -97,6 +97,7 @@ final class ProtocolTests: XCTestCase {
         XCTAssertTrue(same(Commands.keyframe(3), find("keyframe")))
         XCTAssertTrue(same(Commands.display(3, 1), find("display")))
         XCTAssertTrue(same(Commands.audio(3, true), find("audio")))
+        XCTAssertTrue(same(Commands.hostMute(3, true), find("hostMute")))
         XCTAssertTrue(same(Commands.mic(3, true), find("mic")))
         XCTAssertTrue(same(Commands.clipboard(3, "hi"), find("clipboard")))
         XCTAssertTrue(same(Commands.privacy(3, true), find("privacy")))
@@ -168,12 +169,12 @@ final class ProtocolTests: XCTestCase {
 
     /// 会话事件 `privacy` 的状态（Rust 的 `PrivacyState`，camelCase）；不认识的当作开不了
     func testPrivacyStates() {
-        XCTAssertEqual(PrivacyState.allCases.map(\.rawValue), ["unavailable", "notAllowed", "off", "starting", "on", "failed"])
+        XCTAssertEqual(PrivacyState.allCases.map(\.rawValue), ["unavailable", "notAllowed", "off", "starting", "on", "failed", "screenOnly"])
         XCTAssertEqual(PrivacyState.fromWire("notAllowed"), .notAllowed)
         XCTAssertEqual(PrivacyState.fromWire("somethingNew"), .unavailable)
         XCTAssertEqual(PrivacyState.fromWire(nil), .unavailable)
-        XCTAssertEqual(PrivacyState.allCases.filter(\.active), [.starting, .on])
-        XCTAssertEqual(PrivacyState.allCases.filter(\.usable), [.off, .starting, .on, .failed])
+        XCTAssertEqual(PrivacyState.allCases.filter(\.active), [.starting, .on, .screenOnly])
+        XCTAssertEqual(PrivacyState.allCases.filter(\.usable), [.off, .starting, .on, .failed, .screenOnly])
     }
 
     func testConnectOptions() {
