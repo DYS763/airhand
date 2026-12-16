@@ -817,7 +817,13 @@ impl ControllerService {
                 if !op.valid() || op.display().is_some() != bounds.is_some() {
                     return Ok(());
                 }
-                (sid, ControllerMsg::Annotation { op, bounds })
+                let mut sessions = self.inner.sessions.lock().unwrap();
+                let s = sessions.get_mut(&sid).ok_or(Problem::NoSession)?;
+                let msg = ControllerMsg::Annotation { op, bounds };
+                if msg.lane() == airhand_proto::SessionLane::Bulk {
+                    return send_annotation(&s.bulk, msg);
+                }
+                return s.tx.send(msg);
             }
             Command::ViewOnly { sid, enabled } => {
                 let mut sessions = self.inner.sessions.lock().unwrap();
@@ -1073,6 +1079,16 @@ fn send_clipboard(bulk: &mpsc::Sender<Bytes>, text: String) {
     if let Err(mpsc::error::TrySendError::Full(_)) = bulk.try_send(Bytes::from(msg)) {
         warn!("the clipboard lane is busy (slow network), dropped this clipboard update");
     }
+}
+
+fn send_annotation(bulk: &mpsc::Sender<Bytes>, msg: ControllerMsg) -> Result<(), Problem> {
+    let bytes = framing::encode_with_spare(&msg, SEAL_OVERHEAD);
+    if bytes.len() - framing::PREFIX + SEAL_OVERHEAD > airhand_proto::MAX_BULK_MSG {
+        return Err(Problem::failed("annotation image exceeds the bulk lane budget"));
+    }
+    bulk.try_send(Bytes::from(bytes)).map_err(|_| {
+        Problem::failed("the annotation lane is busy (slow network)")
+    })
 }
 
 /// 远程终端的一条请求

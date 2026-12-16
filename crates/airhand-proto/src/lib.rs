@@ -63,8 +63,8 @@ pub const PAIRING_DIGITS: usize = 6;
 pub const MAX_SIGNAL_MSG: usize = 64 * 1024;
 /// 控制通道单帧上限，含加密开销。长输入分批，大消息走大块通道。
 pub const MAX_CONTROL_MSG: usize = 64 * 1024;
-/// 大块通道单帧上限，含加密开销。
-pub const MAX_BULK_MSG: usize = 2 * 1024 * 1024;
+/// 大块通道单帧上限，含加密开销。贴图使用该通道传输编码后的图片。
+pub const MAX_BULK_MSG: usize = 16 * 1024 * 1024;
 
 open_enum! {
     /// 连接角色

@@ -1166,6 +1166,34 @@ fn annotation_pen_color_is_compatible_with_older_peers() {
     assert!(!current.valid());
 }
 
+#[test]
+fn annotation_image_payload_uses_the_bulk_lane() {
+    let image = ControllerMsg::Annotation {
+        op: Annotation::Image {
+            display: "DISPLAY1".into(),
+            id: 1,
+            data: Some("a".repeat(1024)),
+            at: [5000, 5000],
+            size: [2200, 2200],
+            rotation: 0,
+        },
+        bounds: Some([0, 0, 1920, 1080]),
+    };
+    assert_eq!(image.lane(), SessionLane::Bulk);
+    let transform = ControllerMsg::Annotation {
+        op: Annotation::Image {
+            display: "DISPLAY1".into(),
+            id: 1,
+            data: None,
+            at: [5000, 5000],
+            size: [2200, 2200],
+            rotation: 100,
+        },
+        bounds: Some([0, 0, 1920, 1080]),
+    };
+    assert_eq!(transform.lane(), SessionLane::Control);
+}
+
 impl ControllerMsg {
     pub fn lane(&self) -> SessionLane {
         match self {
@@ -1185,8 +1213,11 @@ impl ControllerMsg {
             | Self::Privacy { .. }
             | Self::Extend { .. }
             | Self::ViewOnly { .. }
-            | Self::Annotation { .. }
             | Self::Terminal(_) => SessionLane::Control,
+            Self::Annotation { op, .. } => match op {
+                Annotation::Image { data: Some(_), .. } => SessionLane::Bulk,
+                _ => SessionLane::Control,
+            },
         }
     }
 }

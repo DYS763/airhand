@@ -48,7 +48,7 @@ dependencies = [
 
 [[package]]
 name = "airhand-link"
-version = "0.4.6"
+version = "0.4.7"
 dependencies = [
  "airhand-proto",
  "anyhow",
@@ -75,7 +75,7 @@ dependencies = [
 
 [[package]]
 name = "airhand-mobile"
-version = "0.4.6"
+version = "0.4.7"
 dependencies = [
  "airhand-link",
  "airhand-proto",
@@ -93,7 +93,7 @@ dependencies = [
 
 [[package]]
 name = "airhand-proto"
-version = "0.4.6"
+version = "0.4.7"
 dependencies = [
  "minicbor",
  "serde",
@@ -104,7 +104,7 @@ dependencies = [
 
 [[package]]
 name = "airhand-server"
-version = "0.4.6"
+version = "0.4.7"
 dependencies = [
  "airhand-link",
  "airhand-proto",
@@ -1405,7 +1405,7 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
 name = "signal-hook"
-version = "0.4.6"
+version = "0.4.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "49f7447afd772ca79ad17ae0a3972a6b0df0cb4b80990fd82707593e9e012a74"
 dependencies = [

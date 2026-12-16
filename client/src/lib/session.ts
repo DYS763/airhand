@@ -253,13 +253,8 @@ export class RemoteSession implements GamepadTarget {
     const bounds: [number, number, number, number] | null =
       display ? [display.x, display.y, display.width, display.height] : null;
     void api.command({ cmd: "annotation", sid, op, bounds }).catch((err: unknown) => {
-      if (this.sid !== sid || !this.canAnnotate) return;
-      // 清掉被控端可能只收到一部分的批注，同时保留仅观看。
+      if (this.sid !== sid) return;
       this.recordDiagnostic("annotationCommandFailed", { reason: toProblem(err).kind });
-      this.annotationAvailable = false;
-      this.annotations.reset();
-      this.emit();
-      this.command({ cmd: "annotation", sid, op: { type: "clear" }, bounds: null });
     });
   }
 
@@ -324,11 +319,20 @@ export class RemoteSession implements GamepadTarget {
         canvas.width = image.naturalWidth;
         canvas.height = image.naturalHeight;
         canvas.getContext("2d")?.drawImage(image, 0, 0);
-        resolve(canvas.toDataURL("image/png"));
+        const png = canvas.toDataURL("image/png");
+        // The host decodes at most 8 MiB of RGBA PNG data. Reject generated
+        // images that would exceed that bound before they enter the session.
+        const encoded = png.indexOf(",") >= 0 ? png.length - png.indexOf(",") - 1 : 0;
+        if (encoded * 3 / 4 > 8 * 1024 * 1024) {
+          resolve("");
+          return;
+        }
+        resolve(png);
       };
       image.onerror = () => reject(new Error("image decode failed"));
       image.src = source;
     });
+    if (!data) return false;
     const display = this.displays[this.shown[0]];
     if (!display) return false;
     this.annotations.addImage(display.name, data, [5000, 5000]);
