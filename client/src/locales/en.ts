@@ -414,6 +414,7 @@ const en: Record<MsgKey, Msg> = {
   "session.annotationText": "Enter annotation text",
   "session.annotationAdd": "Add",
   "session.annotationCancel": "Cancel",
+  "session.imageAdded": "Image added. Drag it or use the wheel to resize",
   "session.swapCtrlCommand": "Swap Ctrl and ⌘ Command",
   "session.clipboard": "Clipboard",
   "session.clipSync": "Two-way clipboard sync",

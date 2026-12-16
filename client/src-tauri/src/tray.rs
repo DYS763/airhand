@@ -229,7 +229,7 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
         menu.append(&CheckMenuItem::with_id(
             app,
             "annotations_disabled",
-            tr!("关闭批注", "Disable remote annotations"),
+            tr!("关闭批注和贴图", "Disable remote annotations and images"),
             true,
             disabled,
             None::<&str>,

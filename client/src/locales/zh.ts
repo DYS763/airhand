@@ -426,6 +426,7 @@ export default {
   "session.annotationText": "输入批注文字",
   "session.annotationAdd": "添加",
   "session.annotationCancel": "取消",
+  "session.imageAdded": "贴图已添加，可拖动或滚轮缩放",
   "session.swapCtrlCommand": "互换 Ctrl 和 ⌘ Command",
   "session.clipboard": "剪贴板",
   "session.clipSync": "双向同步剪贴板",

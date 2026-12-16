@@ -9,10 +9,12 @@ const DEFAULT_COLOR = 0xffdf40;
 
 export type AnnotationTool = "pen" | "text" | "pickColor";
 export type Point = [x: number, y: number];
-type Mark = { id: number; points: Point[]; color: number } | { id: number; at: Point; text: string };
+type Mark = { id: number; points: Point[]; color: number } | { id: number; at: Point; text: string } | ImageMark;
+export type ImageMark = { id: number; at: Point; size: Point; rotation: number; data: string };
 export type Annotation =
   | { type: "pen"; display: string; id: number; points: Point[]; color?: number }
   | { type: "text"; display: string; id: number; at: Point; text: string }
+  | { type: "image"; display: string; id: number; data?: string; at: Point; size: Point; rotation: number }
   | { type: "undo"; display: string; id: number }
   | { type: "clear" };
 
@@ -81,7 +83,18 @@ export class SessionAnnotations {
   allocate() { return ++this.nextId; }
   forDisplay(display: string): readonly Mark[] { return this.marks.get(display) ?? []; }
 
+  addImage(display: string, data: string, at: Point, size: Point = [2200, 2200]) {
+    const id = this.allocate();
+    this.apply({ type: "image", display, id, data, at, size, rotation: 0 });
+    return id;
+  }
+
+  removeImage(display: string, id: number) {
+    this.apply({ type: "undo", display, id });
+  }
+
   apply(op: Annotation) {
+    const wireOp = op;
     if (op.type === "clear") {
       this.marks.clear();
     } else {
@@ -91,18 +104,27 @@ export class SessionAnnotations {
       } else {
         const existing = marks.find((m) => m.id === op.id);
         if (!existing) {
-          const mark = op.type === "pen"
+        const mark = op.type === "pen"
             ? { id: op.id, points: [...op.points], color: op.color ?? DEFAULT_COLOR }
-            : { id: op.id, at: op.at, text: op.text };
+            : op.type === "text" ? { id: op.id, at: op.at, text: op.text }
+            : { id: op.id, at: op.at, size: op.size, rotation: op.rotation,
+              data: op.data?.startsWith("data:") ? op.data : op.data ? `data:image/png;base64,${op.data}` : "" };
           marks.push(mark);
           if (marks.length > MAX_MARKS) marks.shift();
           this.marks.set(op.display, marks);
         } else if (op.type === "pen" && "points" in existing) {
           existing.points.push(...op.points.slice(0, MAX_POINTS - existing.points.length));
+        } else if (op.type === "image" && "size" in existing) {
+          existing.at = op.at;
+          existing.size = op.size;
+          existing.rotation = op.rotation;
+          if (op.data) existing.data = op.data.startsWith("data:") ? op.data : `data:image/png;base64,${op.data}`;
         }
       }
     }
-    this.send(op);
+    const outgoing = wireOp.type === "image" && wireOp.data?.startsWith("data:")
+      ? { ...wireOp, data: wireOp.data.slice(wireOp.data.indexOf(",") + 1) } : wireOp;
+    this.send(outgoing);
     for (const layer of this.layers.values()) layer.paintSoon();
   }
 
@@ -130,6 +152,7 @@ class AnnotationLayer {
   private editor: HTMLFormElement | null = null;
   private frame: number | null = null;
   private stroke: { pointer: number; id: number; color: number; count: number; points: Point[]; timer: number | null } | null = null;
+  private selectedImage: ImageMark | null = null;
 
   constructor(
     private readonly video: HTMLCanvasElement,
@@ -145,6 +168,7 @@ class AnnotationLayer {
     this.box.append(this.canvas);
     video.after(this.box);
     this.canvas.addEventListener("pointerdown", (e) => this.down(e));
+    this.box.ownerDocument.addEventListener("keydown", this.keyDown);
     this.canvas.addEventListener("pointermove", (e) => this.move(e));
     this.canvas.addEventListener("pointerup", (e) => {
       if (e.pointerId !== this.stroke?.pointer) return;
@@ -174,11 +198,21 @@ class AnnotationLayer {
   }
 
   remove() {
+    this.box.ownerDocument.removeEventListener("keydown", this.keyDown);
     if (this.stroke?.timer != null) this.win.clearTimeout(this.stroke.timer);
     this.stroke = null;
     if (this.frame !== null) this.win.cancelAnimationFrame(this.frame);
     this.box.remove();
   }
+
+  private keyDown = (e: KeyboardEvent) => {
+    if (!this.selectedImage || e.defaultPrevented) return;
+    if (e.key === "Delete" || e.key === "Backspace") {
+      e.preventDefault();
+      this.marks.removeImage(this.display, this.selectedImage.id);
+      this.selectedImage = null;
+    }
+  };
 
   private point(e: PointerEvent) {
     return annotationPoint(this.canvas.getBoundingClientRect(), e.clientX, e.clientY);
@@ -310,7 +344,7 @@ class AnnotationLayer {
         ctx.strokeStyle = annotationColorHex(mark.color);
         ctx.lineWidth = Math.max(2, 5 * unit);
         ctx.stroke();
-      } else {
+      } else if ("text" in mark) {
         const x = mark.at[0] * w / SCALE;
         const y = Math.min(mark.at[1] * h / SCALE, h - Math.max(12 * dpr, 32 * unit));
         ctx.textAlign = mark.at[0] > SCALE / 2 ? "right" : "left";
@@ -320,7 +354,85 @@ class AnnotationLayer {
         ctx.strokeText(mark.text, x, y, max);
         ctx.fillStyle = "#ffdf40";
         ctx.fillText(mark.text, x, y, max);
+      } else {
+        // Images are rendered as DOM elements so they remain interactive while
+        // the canvas continues to handle pen/text input.
+        let object = this.box.querySelector<HTMLDivElement>(`div[data-image-id="${mark.id}"]`);
+        let image = object?.querySelector<HTMLImageElement>("img");
+        if (!object || !image) {
+          object = this.canvas.ownerDocument.createElement("div");
+          object.dataset.imageId = String(mark.id);
+          object.className = "annotation-image-object";
+          image = this.canvas.ownerDocument.createElement("img");
+          image.draggable = false;
+          image.addEventListener("pointerdown", (e) => this.imageDown(e, mark));
+          image.addEventListener("wheel", (e) => this.imageWheel(e, mark), { passive: false });
+          object.append(image);
+          for (const corner of ["nw", "ne", "se", "sw"]) {
+            const handle = this.canvas.ownerDocument.createElement("span");
+            handle.className = `annotation-image-handle ${corner}`;
+            handle.addEventListener("pointerdown", (e) => this.imageRotateDown(e, mark));
+            object.append(handle);
+          }
+          this.box.append(object);
+        }
+        image.src = mark.data;
+        Object.assign(object.style, {
+          position: "absolute", left: `${mark.at[0] / 100}%`, top: `${mark.at[1] / 100}%`,
+          width: `${mark.size[0] / 100}%`, height: `${mark.size[1] / 100}%`,
+          transform: `translate(-50%, -50%) rotate(${mark.rotation / 100}deg)`,
+          transformOrigin: "center", pointerEvents: "auto",
+        });
+        Object.assign(image.style, { width: "100%", height: "100%", display: "block", pointerEvents: "auto" });
       }
     }
+    for (const object of [...this.box.querySelectorAll<HTMLDivElement>("div[data-image-id]")]) {
+      if (!this.marks.forDisplay(this.display).some((m) => "data" in m && String(m.id) === object.dataset.imageId)) object.remove();
+    }
+  }
+
+  private imageDown(e: PointerEvent, mark: ImageMark) {
+    if (e.button !== 0 || !e.isPrimary) return;
+    e.preventDefault();
+    this.selectedImage = mark;
+    const start = { x: e.clientX, y: e.clientY, at: [...mark.at] as Point };
+    const move = (m: PointerEvent) => {
+      const r = this.box.getBoundingClientRect();
+      this.marks.apply({ type: "image", display: this.display, id: mark.id, at: [
+        start.at[0] + (m.clientX - start.x) / r.width * SCALE,
+        start.at[1] + (m.clientY - start.y) / r.height * SCALE,
+      ].map((v) => Math.max(0, Math.min(SCALE, Math.round(v))) as number) as Point, size: mark.size, rotation: mark.rotation });
+    };
+    const up = () => { this.win.removeEventListener("pointermove", move); this.win.removeEventListener("pointerup", up); };
+    this.win.addEventListener("pointermove", move); this.win.addEventListener("pointerup", up, { once: true });
+  }
+
+  private imageRotateDown(e: PointerEvent, mark: ImageMark) {
+    if (e.button !== 0 || !e.isPrimary) return;
+    e.preventDefault();
+    e.stopPropagation();
+    this.selectedImage = mark;
+    const rect = this.box.getBoundingClientRect();
+    const cx = rect.left + mark.at[0] / SCALE * rect.width;
+    const cy = rect.top + mark.at[1] / SCALE * rect.height;
+    const start = Math.atan2(e.clientY - cy, e.clientX - cx);
+    const startRotation = mark.rotation;
+    const move = (m: PointerEvent) => {
+      const angle = Math.atan2(m.clientY - cy, m.clientX - cx);
+      const degrees = (angle - start) * 180 / Math.PI;
+      this.marks.apply({ type: "image", display: this.display, id: mark.id, at: mark.at, size: mark.size,
+        rotation: Math.round(startRotation + degrees * 100) });
+    };
+    const up = () => { this.win.removeEventListener("pointermove", move); this.win.removeEventListener("pointerup", up); };
+    this.win.addEventListener("pointermove", move);
+    this.win.addEventListener("pointerup", up, { once: true });
+  }
+
+  private imageWheel(e: WheelEvent, mark: ImageMark) {
+    e.preventDefault();
+    const factor = e.deltaY < 0 ? 1.1 : 0.9;
+    this.marks.apply({ type: "image", display: this.display, id: mark.id, at: mark.at,
+      size: mark.size.map((v) => Math.max(100, Math.min(SCALE, Math.round(v * factor))) as number) as Point,
+      rotation: mark.rotation });
   }
 }

@@ -2306,6 +2306,33 @@ label.row-title {
   pointer-events: auto;
   cursor: text;
 }
+.annotation-image-object {
+  display: block;
+  max-width: none;
+  user-select: none;
+  pointer-events: auto;
+  outline: 1px solid transparent;
+}
+.annotation-image-object:hover,
+.annotation-image-object:focus-within {
+  outline-color: rgb(255 255 255 / 0.8);
+}
+.annotation-image-handle {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  border: 1px solid #fff;
+  border-radius: 50%;
+  background: #367cff;
+  pointer-events: auto;
+}
+.annotation-image-handle.nw { left: -6px; top: -6px; cursor: grab; }
+.annotation-image-handle.ne { right: -6px; top: -6px; cursor: grab; }
+.annotation-image-handle.se { right: -6px; bottom: -6px; cursor: grab; }
+.annotation-image-handle.sw { left: -6px; bottom: -6px; cursor: grab; }
+.annotation-image-object img {
+  cursor: move;
+}
 .annotation-editor {
   position: absolute;
   display: flex;

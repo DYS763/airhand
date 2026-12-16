@@ -774,9 +774,9 @@ export function SessionView({ s }: { s: RemoteSession }) {
         className={`stage ${dropping ? "dropping" : ""}`}
         // 拖到画面上的文件（文件夹也行）：放进对方的剪贴板，在对方那里粘贴（见 files.ts）。桌面版的窗口里拖放由 Tauri 接管
         onDragOver={(e) => {
-          if (api.kind !== "web" || !live || !e.dataTransfer.types.includes("Files")) return;
+          if (!live || !e.dataTransfer.types.includes("Files")) return;
           e.preventDefault();
-          if (!s.clipboardSync) {
+          if (!s.canAnnotate && !s.clipboardSync) {
             e.dataTransfer.dropEffect = "none";
             return;
           }
@@ -787,9 +787,14 @@ export function SessionView({ s }: { s: RemoteSession }) {
           if (e.currentTarget === e.target) setDropping(false);
         }}
         onDrop={(e) => {
-          if (api.kind !== "web" || !live) return;
+          if (!live) return;
           e.preventDefault();
           setDropping(false);
+          const image = [...e.dataTransfer.files].find((f) => f.type.startsWith("image/"));
+          if (image && s.canAnnotate) {
+            void s.addOverlayImage(image).then((ok) => { if (ok) setToast(t("session.imageAdded")); });
+            return;
+          }
           if (!s.clipboardSync) return;
           const files = LocalFiles.fromDataTransfer(e.dataTransfer);
           if (files && s.offerFiles(files)) setToast(t("session.filesOffered"));

@@ -21,7 +21,7 @@ use windows::Win32::Graphics::GdiPlus::{
     GdipDeleteFontFamily, GdipDeleteGraphics, GdipDeletePen, GdipDeleteStringFormat,
     GdipDisposeImage, GdipDrawLines, GdipDrawString, GdipFillEllipse, GdipFlush,
     GdipGetGenericFontFamilySansSerif, GdipGetImageGraphicsContext, GdipGraphicsClear,
-    GdipMeasureString, GdipResetWorldTransform, GdipScaleWorldTransform, GdipSetPageUnit,
+    GdipDrawImageRect, GdipMeasureString, GdipResetWorldTransform, GdipRotateWorldTransform, GdipScaleWorldTransform, GdipSetPageUnit,
     GdipSetPenColor, GdipSetPenEndCap, GdipSetPenLineJoin, GdipSetPenStartCap,
     GdipSetSmoothingMode, GdipSetSolidFillColor, GdipSetTextRenderingHint, GdiplusShutdown,
     GdiplusStartup, GdiplusStartupInput, GpBitmap, GpFont, GpFontFamily, GpGraphics, GpPen,
@@ -457,6 +457,7 @@ impl Overlay {
             match &mark.shape {
                 Shape::Pen { points, color } => self.drawing.stroke(points, *color)?,
                 Shape::Text(at, text) => self.drawing.text(*at, text)?,
+                Shape::Image { data, at, size, rotation } => self.drawing.image(data, *at, *size, *rotation)?,
             }
         }
         unsafe {
@@ -635,6 +636,41 @@ impl Drawing {
             }
             draw(0.0, 0.0, &self.text_brush)?;
             check(GdipResetWorldTransform(graphics))?;
+        }
+        Ok(())
+    }
+
+    fn image(&self, data: &[u8], at: [u16; 2], size: [u16; 2], rotation: i16) -> Result<()> {
+        let decoder = png::Decoder::new(std::io::Cursor::new(data));
+        let mut reader = decoder.read_info().context("decoding image")?;
+        let mut pixels = vec![0; reader.output_buffer_size()];
+        let info = reader.next_frame(&mut pixels).context("reading image")?;
+        ensure!(info.width > 0 && info.height > 0, "empty image");
+        let stride = info.width.checked_mul(4).context("image too wide")?;
+        let mut rgba = Vec::with_capacity((info.width * info.height * 4) as usize);
+        for pixel in pixels[..info.buffer_size()].chunks(info.color_type.samples()) {
+            let (r, g, b, a) = match info.color_type {
+                png::ColorType::Rgba => (pixel[0], pixel[1], pixel[2], pixel[3]),
+                png::ColorType::Rgb => (pixel[0], pixel[1], pixel[2], 255),
+                png::ColorType::GrayscaleAlpha => (pixel[0], pixel[0], pixel[0], pixel[1]),
+                png::ColorType::Grayscale => (pixel[0], pixel[0], pixel[0], 255),
+                png::ColorType::Indexed => continue,
+            };
+            rgba.extend_from_slice(&[b, g, r, a]);
+        }
+        let mut bitmap = null_mut();
+        unsafe {
+            check(GdipCreateBitmapFromScan0(
+                info.width as i32, info.height as i32, stride as i32,
+                PIXEL_FORMAT_32BPP_PARGB, Some(rgba.as_mut_ptr().cast()), &mut bitmap,
+            ))?;
+            let image = Image(bitmap);
+            let center = self.point(at);
+            check(GdipRotateWorldTransform(self.graphics.0, f32::from(rotation) / 100.0, MatrixOrderPrepend))?;
+            check(GdipDrawImageRect(self.graphics.0, image.0.cast(), center.X - f32::from(size[0]) * self.width / 20000.0,
+                center.Y - f32::from(size[1]) * self.height / 20000.0,
+                f32::from(size[0]) * self.width / 10000.0, f32::from(size[1]) * self.height / 10000.0))?;
+            check(GdipResetWorldTransform(self.graphics.0))?;
         }
         Ok(())
     }

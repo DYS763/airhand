@@ -1008,6 +1008,8 @@ pub const ANNOTATION_SCALE: u16 = 10_000;
 pub const DEFAULT_ANNOTATION_COLOR: u32 = 0xffdf40;
 pub const MAX_ANNOTATION_POINTS: usize = 2048;
 pub const MAX_ANNOTATIONS_PER_DISPLAY: usize = 64;
+/// Base64 encoded image data accepted by the annotation overlay.
+pub const MAX_ANNOTATION_IMAGE_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Encode, Decode, Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -1036,6 +1038,23 @@ pub enum Annotation {
         #[n(3)]
         text: String,
     },
+    /// An image pasted on top of the remote desktop. `data` is present when
+    /// the image is first created and omitted for transform-only updates.
+    #[n(4)]
+    Image {
+        #[n(0)]
+        display: String,
+        #[n(1)]
+        id: u32,
+        #[n(2)]
+        data: Option<String>,
+        #[n(3)]
+        at: [u16; 2],
+        #[n(4)]
+        size: [u16; 2],
+        #[n(5)]
+        rotation: i16,
+    },
     #[n(2)]
     Undo {
         #[n(0)]
@@ -1050,9 +1069,10 @@ pub enum Annotation {
 impl Annotation {
     pub fn display(&self) -> Option<&str> {
         match self {
-            Self::Pen { display, .. } | Self::Text { display, .. } | Self::Undo { display, .. } => {
-                Some(display)
-            }
+            Self::Pen { display, .. }
+            | Self::Text { display, .. }
+            | Self::Image { display, .. }
+            | Self::Undo { display, .. } => Some(display),
             Self::Clear => None,
         }
     }
@@ -1080,6 +1100,23 @@ impl Annotation {
                     && !text.trim().is_empty()
                     && text.encode_utf16().count() <= 200
                     && !text.chars().any(char::is_control)
+            }
+            Self::Image {
+                id,
+                data,
+                at,
+                size,
+                rotation,
+                ..
+            } => {
+                *id != 0
+                    && data
+                        .as_ref()
+                        .is_none_or(|v| v.len() <= MAX_ANNOTATION_IMAGE_BYTES * 2)
+                    && valid_point(at)
+                    && size.iter().all(|&value| value > 0)
+                    && size.iter().all(|&value| value <= ANNOTATION_SCALE)
+                    && (-18000..=18000).contains(rotation)
             }
             Self::Undo { id, .. } => *id != 0,
             Self::Clear => true,

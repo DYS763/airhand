@@ -309,6 +309,32 @@ export class RemoteSession implements GamepadTarget {
     if (this.canAnnotate) this.annotations.clear();
   }
 
+  async addOverlayImage(file: File) {
+    if (!this.canAnnotate || !file.type.startsWith("image/") || file.size > 8 * 1024 * 1024) return false;
+    const source = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = () => reject(reader.error);
+      reader.readAsDataURL(file);
+    });
+    const data = await new Promise<string>((resolve, reject) => {
+      const image = new Image();
+      image.onload = () => {
+        const canvas = document.createElement("canvas");
+        canvas.width = image.naturalWidth;
+        canvas.height = image.naturalHeight;
+        canvas.getContext("2d")?.drawImage(image, 0, 0);
+        resolve(canvas.toDataURL("image/png"));
+      };
+      image.onerror = () => reject(new Error("image decode failed"));
+      image.src = source;
+    });
+    const display = this.displays[this.shown[0]];
+    if (!display) return false;
+    this.annotations.addImage(display.name, data, [5000, 5000]);
+    return true;
+  }
+
   get viewOnly(): boolean {
     return this.viewOnlyWanted || this.viewOnlyActive || this.viewOnlyPending;
   }

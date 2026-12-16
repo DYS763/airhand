@@ -12,6 +12,7 @@ use airhand_proto::session::{
     Annotation, DEFAULT_ANNOTATION_COLOR, DisplayInfo, MAX_ANNOTATION_POINTS,
     MAX_ANNOTATIONS_PER_DISPLAY,
 };
+use base64::Engine;
 use anyhow::{Context, Result, ensure};
 use tokio::sync::watch;
 use tracing::warn;
@@ -99,6 +100,7 @@ pub(super) fn bounds(display: &DisplayInfo) -> [i32; 4] {
 enum Shape {
     Pen { points: Vec<[u16; 2]>, color: u32 },
     Text([u16; 2], String),
+    Image { data: Vec<u8>, at: [u16; 2], size: [u16; 2], rotation: i16 },
 }
 
 struct Mark {
@@ -111,6 +113,14 @@ struct Marks(Vec<Mark>);
 
 impl Marks {
     fn apply(&mut self, op: Annotation) {
+        if let Annotation::Image { id, data: None, at, size, rotation, .. } = &op {
+            if let Some(Mark { shape: Shape::Image { at: old_at, size: old_size, rotation: old_rotation, .. }, .. }) = self.0.iter_mut().find(|m| m.id == *id) {
+                *old_at = *at;
+                *old_size = *size;
+                *old_rotation = *rotation;
+            }
+            return;
+        }
         let mark = match op {
             Annotation::Undo { id, .. } => {
                 self.0.retain(|m| m.id != id);
@@ -129,6 +139,12 @@ impl Marks {
                 id,
                 shape: Shape::Text(at, text),
             },
+            Annotation::Image { id, data: Some(data), at, size, rotation, .. } => {
+                let Ok(data) = base64::engine::general_purpose::STANDARD.decode(data) else { return };
+                if data.len() > airhand_proto::session::MAX_ANNOTATION_IMAGE_BYTES { return; }
+                Mark { id, shape: Shape::Image { data, at, size, rotation } }
+            }
+            Annotation::Image { .. } => return,
             Annotation::Clear => return,
         };
         if let Some(existing) = self.0.iter_mut().find(|m| m.id == mark.id) {
