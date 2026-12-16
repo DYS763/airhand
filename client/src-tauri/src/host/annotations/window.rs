@@ -643,12 +643,24 @@ impl Drawing {
     fn image(&self, data: &[u8], at: [u16; 2], size: [u16; 2], rotation: i16) -> Result<()> {
         let decoder = png::Decoder::new(std::io::Cursor::new(data));
         let mut reader = decoder.read_info().context("decoding image")?;
-        let mut pixels = vec![0; reader.output_buffer_size()];
+        let output_buffer_size = reader
+            .output_buffer_size()
+            .context("image has no decoded output buffer")?;
+        let mut pixels = vec![0; output_buffer_size];
         let info = reader.next_frame(&mut pixels).context("reading image")?;
         ensure!(info.width > 0 && info.height > 0, "empty image");
         let stride = info.width.checked_mul(4).context("image too wide")?;
-        let mut rgba = Vec::with_capacity((info.width * info.height * 4) as usize);
-        for pixel in pixels[..info.buffer_size()].chunks(info.color_type.samples()) {
+        let pixel_count = (info.width as usize)
+            .checked_mul(info.height as usize)
+            .context("image is too large")?;
+        let rgba_len = pixel_count.checked_mul(4).context("image is too large")?;
+        let decoded_size = info.buffer_size();
+        ensure!(decoded_size <= pixels.len(), "decoded image exceeds output buffer");
+        let samples = info.color_type.samples();
+        ensure!(samples > 0 && decoded_size % samples == 0, "invalid decoded image data");
+        ensure!(decoded_size / samples == pixel_count, "decoded image dimensions do not match data");
+        let mut rgba = Vec::with_capacity(rgba_len);
+        for pixel in pixels[..decoded_size].chunks_exact(samples) {
             let (r, g, b, a) = match info.color_type {
                 png::ColorType::Rgba => (pixel[0], pixel[1], pixel[2], pixel[3]),
                 png::ColorType::Rgb => (pixel[0], pixel[1], pixel[2], 255),
