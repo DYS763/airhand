@@ -405,6 +405,37 @@ test("Worker：本机麦克风编好的声音包按会话的 sid 发给控制端
   assert.ok(closed);
 });
 
+test("大图未发完时仍能发送变换，第二张超预算只拒绝本次请求", async () => {
+  const h = linkHarness();
+  await tick();
+  h.fromWorker({ t: "open" });
+  const w = workerHarness();
+  w.toWorker({ t: "open", url: "ws://x" });
+  const ws = w.sockets[0];
+  ws.readyState = 1;
+  const op = { type: "image", id: 3, display: "main", at: [5000, 5000], size: [1100, 2200], rotation: 0 };
+  const command = { cmd: "annotation", sid: 5, bounds: [0, 0, 1920, 1080], op };
+  const image = { ...command, op: { ...op, data: "A".repeat(Math.ceil(8 * 1024 * 1024 / 3) * 4 - 1) + "=" } };
+  const first = h.link.command(image);
+  const request = h.posted.at(-1);
+  w.toWorker(request);
+  ws.bufferedAmount = ws.sent[0].length;
+  await h.link.command(command);
+  w.toWorker(h.posted.at(-1));
+  assert.deepEqual(JSON.parse(ws.sent[1]), command);
+  const second = h.link.command(image);
+  w.toWorker(h.posted.at(-1));
+  h.fromWorker(w.posted.at(-1)!.m);
+  await assert.rejects(second, { kind: "failed" });
+  assert.equal(ws.sent.length, 2);
+  assert.equal(ws.closed, null);
+  h.text({ type: "reply", id: request.imageRequest, ok: null });
+  await first;
+  ws.bufferedAmount = 0;
+  w.toWorker(request);
+  assert.equal(ws.sent.length, 3);
+});
+
 test("Worker：发不出去的积压太多就断开", () => {
   const w = workerHarness();
   w.toWorker({ t: "open", url: "ws://x" });

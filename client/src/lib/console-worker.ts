@@ -24,7 +24,7 @@ export type ToWorker =
   /** 断开（主线程等回复超时了）：之后和断线一样处理 */
   | { t: "close"; reason: string }
   /** 一条文本消息（JSON 命令） */
-  | { t: "send"; text: string }
+  | { t: "send"; text: string; imageRequest?: number }
   /** 一条二进制消息（剪贴板里的文件的内容，见 files.ts） */
   | { t: "binary"; data: ArrayBuffer }
   /** 一个会话的画面（第 0 路的 canvas）：会话建立时交过来，之后一直在这里绘制 */
@@ -75,6 +75,9 @@ const FILE_CHANNEL = 0xffffffff;
 
 /** 往控制端服务排着没发出去的超过这么多就断开（那边已经不收了） */
 const MAX_BUFFERED = 2 * 1024 * 1024;
+// 单独给正在发的贴图预留一条消息的空间（8 MiB PNG 或 GIF 转 Base64 和 JSON）。
+const MAX_IMAGE_MESSAGE = Math.ceil(8 * 1024 * 1024 / 3) * 4 + 4096;
+let bufferedImage = 0;
 /** 剪贴板里的文件的内容（每块最多 1 MiB）：排着的超过这么多就等一会儿再发，加上这一块也到不了 MAX_BUFFERED */
 const MAX_BUFFERED_FILES = 512 * 1024;
 /** 同一个画面两次要关键帧至少隔这么久（解码出错时这里自己要的、主线程要的都算） */
@@ -216,9 +219,17 @@ function pumpFiles() {
   }
 }
 
-function send(data: string | ArrayBuffer) {
+function send(data: string | ArrayBuffer, imageRequest?: number) {
   if (ws?.readyState !== WebSocket.OPEN) return;
-  if (ws.bufferedAmount > MAX_BUFFERED) {
+  bufferedImage = Math.min(bufferedImage, ws.bufferedAmount);
+  if (imageRequest !== undefined && typeof data === "string") {
+    if (bufferedImage + data.length > MAX_IMAGE_MESSAGE || ws.bufferedAmount - bufferedImage > MAX_BUFFERED) {
+      post({ t: "text", text: JSON.stringify({ type: "reply", id: imageRequest,
+        err: { kind: "failed", detail: "annotation image queue full" } }) });
+      return;
+    }
+    bufferedImage += data.length;
+  } else if (ws.bufferedAmount - bufferedImage > MAX_BUFFERED) {
     ws.close(1013, "outgoing queue overflow");
     return;
   }
@@ -226,6 +237,7 @@ function send(data: string | ArrayBuffer) {
 }
 
 function open(url: string) {
+  bufferedImage = 0;
   const s = new WebSocket(url);
   s.binaryType = "arraybuffer";
   ws = s;
@@ -320,7 +332,7 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
       ws?.close(1013, m.reason);
       return;
     case "send":
-      send(m.text);
+      send(m.text, m.imageRequest);
       return;
     case "binary":
       fileQueue.push(m.data);

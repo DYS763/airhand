@@ -652,6 +652,7 @@ impl Desktop {
         self.out.send(&HostMsg::AnnotationReady {
             available: status.is_ok(),
             detail: status.err(),
+            gif: Some(true),
         })?;
         Ok(())
     }
@@ -663,6 +664,7 @@ impl Desktop {
             self.out.send(&HostMsg::AnnotationReady {
                 available: false,
                 detail,
+                gif: Some(true),
             })?;
         }
         Ok(())

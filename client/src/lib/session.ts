@@ -67,6 +67,7 @@ import { hitTest, layoutTiles, placeDisplays, type Rect } from "./screens";
 import { Popout } from "./popout";
 import { OS } from "./platform";
 import { SessionAnnotations, type Annotation, type AnnotationTool } from "./annotations";
+import { initialImageSize, prepareImage } from "./annotation-image";
 import { ViewScroll } from "./scroll-style";
 
 /** waiting = 对方掉线了，等它重新上线（服务器会通知，见 hostOnline） */
@@ -194,6 +195,7 @@ export class RemoteSession implements GamepadTarget {
   private viewOnlyWanted = false;
   /** null 表示还在等被控端上报批注可用性。 */
   annotationAvailable: boolean | null = null;
+  private annotationGif = false;
   annotationDetail: string | null = null;
   private readonly diagnosticEvents: string[] = [];
   private readonly annotations = new SessionAnnotations(
@@ -245,17 +247,20 @@ export class RemoteSession implements GamepadTarget {
   get annotationColor() { return this.annotations.color; }
   get annotationPickFailed() { return this.annotations.pickFailed; }
 
-  private sendAnnotation(op: Annotation) {
+  private async sendAnnotation(op: Annotation) {
     const sid = this.sid;
-    if (!this.canAnnotate || sid === null) return;
+    if (!this.canAnnotate || sid === null) return false;
     const display = "display" in op ? this.displays.find((d) => d.name === op.display) : null;
-    if ("display" in op && !display) return;
+    if ("display" in op && !display) return false;
     const bounds: [number, number, number, number] | null =
       display ? [display.x, display.y, display.width, display.height] : null;
-    void api.command({ cmd: "annotation", sid, op, bounds }).catch((err: unknown) => {
-      if (this.sid !== sid) return;
-      this.recordDiagnostic("annotationCommandFailed", { reason: toProblem(err).kind });
-    });
+    try {
+      await api.command({ cmd: "annotation", sid, op, bounds });
+      return this.sid === sid && this.canAnnotate;
+    } catch (err) {
+      if (this.sid === sid) this.recordDiagnostic("annotationCommandFailed", { op: op.type, reason: toProblem(err).kind });
+      return false;
+    }
   }
 
   setAnnotationTool(tool: AnnotationTool) {
@@ -305,38 +310,17 @@ export class RemoteSession implements GamepadTarget {
   }
 
   async addOverlayImage(file: File) {
-    if (!this.canAnnotate || !file.type.startsWith("image/") || file.size > 8 * 1024 * 1024) return false;
-    const source = await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result));
-      reader.onerror = () => reject(reader.error);
-      reader.readAsDataURL(file);
-    });
-    const data = await new Promise<string>((resolve, reject) => {
-      const image = new Image();
-      image.onload = () => {
-        const canvas = document.createElement("canvas");
-        canvas.width = image.naturalWidth;
-        canvas.height = image.naturalHeight;
-        canvas.getContext("2d")?.drawImage(image, 0, 0);
-        const png = canvas.toDataURL("image/png");
-        // The host decodes at most 8 MiB of RGBA PNG data. Reject generated
-        // images that would exceed that bound before they enter the session.
-        const encoded = png.indexOf(",") >= 0 ? png.length - png.indexOf(",") - 1 : 0;
-        if (encoded * 3 / 4 > 8 * 1024 * 1024) {
-          resolve("");
-          return;
-        }
-        resolve(png);
-      };
-      image.onerror = () => reject(new Error("image decode failed"));
-      image.src = source;
-    });
-    if (!data) return false;
+    const sid = this.sid;
     const display = this.displays[this.shown[0]];
-    if (!display) return false;
-    this.annotations.addImage(display.name, data, [5000, 5000]);
-    return true;
+    if (!this.canAnnotate || sid === null || !display || !file.type.startsWith("image/") || file.size > 32 * 1024 * 1024) return false;
+    const image = await prepareImage(file, this.annotationGif).catch(() => null);
+    if (!image || this.sid !== sid || !this.canAnnotate) return false;
+    const current = this.displays[this.shown[0]];
+    if (current?.name !== display.name) return false;
+    const size = initialImageSize(image.width, image.height, current);
+    this.recordDiagnostic("annotationImage", { width: image.width, height: image.height, bytes: image.bytes, format: image.format });
+    const accepted = await this.annotations.addImage(display.name, image.data, [5000, 5000], size);
+    return accepted && image.format === "preview" ? "preview" : accepted;
   }
 
   get viewOnly(): boolean {
@@ -1014,6 +998,7 @@ export class RemoteSession implements GamepadTarget {
       case "annotationReady":
         if (!this.annotationMode) return;
         this.annotationAvailable = ev.available;
+        this.annotationGif = ev.gif === true;
         this.annotationDetail = ev.available ? null : ev.detail ?? null;
         this.recordDiagnostic("annotationReady", { available: ev.available, detail: this.annotationDetail });
         if (this.canAnnotate) this.layoutAnnotations();

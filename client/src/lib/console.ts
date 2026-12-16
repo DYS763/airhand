@@ -187,7 +187,7 @@ export class ConsoleLink {
     this.worker.postMessage(m, transfer);
   }
 
-  private call<T>(cmd: string, args: object = {}): Promise<T> {
+  private call<T>(cmd: string, args: object = {}, image = false): Promise<T> {
     if (!this.connected) return Promise.reject(LOST);
     if (this.pending.size >= MAX_PENDING) {
       this.post({ t: "close", reason: "too many pending calls" });
@@ -202,7 +202,7 @@ export class ConsoleLink {
         this.post({ t: "close", reason: "command timeout" });
       }, CALL_TIMEOUT_MS);
       this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject, timer });
-      this.post({ t: "send", text: JSON.stringify({ id, cmd, ...args }) });
+      this.post({ t: "send", text: JSON.stringify({ id, cmd, ...args }), imageRequest: image ? id : undefined });
     });
   }
 
@@ -493,6 +493,12 @@ export class ConsoleLink {
   /** 对会话的操作。输入这类高频消息不等回复 */
   command(c: Command): Promise<void> {
     switch (c.cmd) {
+      case "annotation":
+        if (c.op.type === "image") {
+          // 连续拖动时只有创建贴图需要等待入队结果。
+          return c.op.data ? this.call<void>(c.cmd, c, true) : this.notify(c);
+        }
+        return this.call<void>(c.cmd, c);
       case "input":
       case "ack":
       // 终端的输入、确认、改大小也很频繁：不等回复（和输入一样按先后到达）

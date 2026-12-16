@@ -792,7 +792,9 @@ export function SessionView({ s }: { s: RemoteSession }) {
           setDropping(false);
           const image = [...e.dataTransfer.files].find((f) => f.type.startsWith("image/"));
           if (image && s.canAnnotate) {
-            void s.addOverlayImage(image).then((ok) => { if (ok) setToast(t("session.imageAdded")); });
+            void s.addOverlayImage(image).then((result) => {
+              setToast(t(result === "preview" ? "session.gifPreview" : result ? "session.imageAdded" : "session.imageFailed"));
+            });
             return;
           }
           if (!s.clipboardSync) return;

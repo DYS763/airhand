@@ -337,6 +337,9 @@ pub enum HostMsg {
         /// 被控端的批注覆盖层为什么不可用。旧版本不会发送这个字段。
         #[n(1)]
         detail: Option<String>,
+        /// 原始 GIF 播放能力。缺省时只发送静态 PNG。
+        #[n(2)]
+        gif: Option<bool>,
     },
     /// Independent permissions granted by the host for this controller.
     #[n(25)]
@@ -482,12 +485,14 @@ fn annotation_status_is_compatible_with_older_peers() {
         minicbor::decode::<HostMsg>(&old).unwrap(),
         HostMsg::AnnotationReady {
             available: true,
-            detail: None
+            detail: None,
+            gif: None,
         }
     ));
     let current = HostMsg::AnnotationReady {
         available: false,
         detail: Some("OpenInputDesktop failed".into()),
+        gif: Some(true),
     };
     let bytes = minicbor::to_vec(current).unwrap();
     assert!(matches!(
@@ -1008,8 +1013,9 @@ pub const ANNOTATION_SCALE: u16 = 10_000;
 pub const DEFAULT_ANNOTATION_COLOR: u32 = 0xffdf40;
 pub const MAX_ANNOTATION_POINTS: usize = 2048;
 pub const MAX_ANNOTATIONS_PER_DISPLAY: usize = 64;
-/// Base64 encoded image data accepted by the annotation overlay.
+/// PNG or GIF bytes before Base64 encoding.
 pub const MAX_ANNOTATION_IMAGE_BYTES: usize = 8 * 1024 * 1024;
+pub const MAX_ANNOTATION_BASE64: usize = MAX_ANNOTATION_IMAGE_BYTES.div_ceil(3) * 4;
 
 #[derive(Encode, Decode, Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -1112,7 +1118,7 @@ impl Annotation {
                 *id != 0
                     && data
                         .as_ref()
-                        .is_none_or(|v| v.len() <= MAX_ANNOTATION_IMAGE_BYTES * 2)
+                        .is_none_or(|v| !v.is_empty() && v.len() <= MAX_ANNOTATION_BASE64)
                     && valid_point(at)
                     && size.iter().all(|&value| value > 0)
                     && size.iter().all(|&value| value <= ANNOTATION_SCALE)

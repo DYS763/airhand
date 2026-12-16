@@ -1,6 +1,7 @@
 use std::ffi::c_void;
 use std::ptr::null_mut;
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use airhand_proto::session::{ANNOTATION_SCALE, DEFAULT_ANNOTATION_COLOR, DisplayInfo};
 use anyhow::{Context, Result, ensure};
@@ -16,12 +17,15 @@ use windows::Win32::Graphics::Gdi::{
     SRCCOPY, SelectObject,
 };
 use windows::Win32::Graphics::GdiPlus::{
+    FrameDimensionTime, GdipCreateBitmapFromStream, GdipGetPropertyItem, GdipGetPropertyItemSize,
+    GdipImageGetFrameCount, GdipImageSelectActiveFrame, PropertyItem, PropertyTagFrameDelay,
     FlushIntentionSync, FontStyleBold, GdipCreateBitmapFromScan0, GdipCreateFont, GdipCreatePen1,
     GdipCreateSolidFill, GdipCreateStringFormat, GdipDeleteBrush, GdipDeleteFont,
     GdipDeleteFontFamily, GdipDeleteGraphics, GdipDeletePen, GdipDeleteStringFormat,
     GdipDisposeImage, GdipDrawLines, GdipDrawString, GdipFillEllipse, GdipFlush,
     GdipGetGenericFontFamilySansSerif, GdipGetImageGraphicsContext, GdipGraphicsClear,
-    GdipDrawImageRect, GdipMeasureString, GdipResetWorldTransform, GdipRotateWorldTransform, GdipScaleWorldTransform, GdipSetPageUnit,
+    GdipDrawImageRect, GdipMeasureString, GdipResetWorldTransform, GdipRotateWorldTransform,
+    GdipScaleWorldTransform, GdipSetPageUnit, GdipTranslateWorldTransform,
     GdipSetPenColor, GdipSetPenEndCap, GdipSetPenLineJoin, GdipSetPenStartCap,
     GdipSetSmoothingMode, GdipSetSolidFillColor, GdipSetTextRenderingHint, GdiplusShutdown,
     GdiplusStartup, GdiplusStartupInput, GpBitmap, GpFont, GpFontFamily, GpGraphics, GpPen,
@@ -29,7 +33,9 @@ use windows::Win32::Graphics::GdiPlus::{
     SmoothingModeAntiAlias, Status, StringFormatFlagsNoClip, StringFormatFlagsNoWrap,
     TextRenderingHintAntiAlias, UnitPixel,
 };
+use windows::Win32::System::Com::IStream;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, w};
 
@@ -334,6 +340,126 @@ handle!(FontFamily, GpFontFamily, GdipDeleteFontFamily);
 handle!(Font, GpFont, GdipDeleteFont);
 handle!(Format, GpStringFormat, GdipDeleteStringFormat);
 
+// GDI+ reports a loop count of 1 both for single playback and one extra repeat.
+// Read the application extension before the first frame to distinguish them.
+fn gif_repeats(data: &[u8]) -> Option<u16> {
+    let packed = data[10];
+    let palette = if packed & 0x80 != 0 { 6 << (packed & 7) } else { 0 };
+    let mut pos = 13 + palette;
+    while data.get(pos) == Some(&0x21) {
+        let application = data.get(pos + 1) == Some(&0xff);
+        pos += 2;
+        if application && let Some(block) = data.get(pos..pos + 17)
+            && block[0] == 11
+            && matches!(&block[1..12], b"NETSCAPE2.0" | b"ANIMEXTS1.0")
+            && block[12..14] == [3, 1]
+        {
+            let count = u16::from_le_bytes([block[14], block[15]]);
+            return (count != 0).then_some(count);
+        }
+        // Skip this extension's length-prefixed sub-blocks and terminator.
+        while let Some(&len) = data.get(pos) {
+            pos += 1 + usize::from(len);
+            if len == 0 { break; }
+        }
+    }
+    Some(0)
+}
+
+// GDI+ lazily reads from the stream. Keep it alive until the bitmap is disposed.
+pub(super) struct Sticker {
+    image: Image,
+    _stream: IStream,
+    delays: Vec<Duration>,
+    frame: usize,
+    next: Option<Instant>,
+    repeats: Option<u16>,
+}
+
+impl Sticker {
+    pub fn new(data: &[u8]) -> Result<Self> {
+        let gif = data.starts_with(b"GIF89a") || data.starts_with(b"GIF87a");
+        let (width, height) = if gif {
+            ensure!(data.len() >= 13, "truncated GIF");
+            (u16::from_le_bytes([data[6], data[7]]) as u32,
+             u16::from_le_bytes([data[8], data[9]]) as u32)
+        } else {
+            let info = png::Decoder::new(std::io::Cursor::new(data)).read_info()?;
+            (info.info().width, info.info().height)
+        };
+        let pixels = u64::from(width) * u64::from(height);
+        ensure!((1..=8_388_608).contains(&pixels), "invalid sticker size");
+        let stream = unsafe { SHCreateMemStream(Some(data)) }.context("creating image stream")?;
+        let image = Image::new(|ptr| unsafe { GdipCreateBitmapFromStream(&stream, ptr) })?;
+        let mut count = 1;
+        if gif {
+            unsafe { check(GdipImageGetFrameCount(image.0.cast(), &FrameDimensionTime, &mut count))? };
+        }
+        let mut sticker = Self {
+            image, _stream: stream, delays: Vec::new(), frame: 0, next: None, repeats: None,
+        };
+        if count > 1 {
+            let delays = sticker.frame_delays(count as usize * 4);
+            for i in 0..count as usize {
+                let cs = delays.get(i * 4..i * 4 + 4)
+                    .map(|v| u32::from_le_bytes(v.try_into().unwrap())).unwrap_or(10);
+                // Browsers treat 0 and 1 centisecond delays as 100 ms.
+                sticker.delays.push(Duration::from_millis(if cs < 2 { 100 } else { u64::from(cs) * 10 }));
+            }
+            sticker.repeats = gif_repeats(data);
+            sticker.next = Some(Instant::now() + sticker.delays[0]);
+        }
+        Ok(sticker)
+    }
+
+    fn frame_delays(&self, max: usize) -> Vec<u8> {
+        let key = PropertyTagFrameDelay;
+        let mut bytes = 0;
+        let image = self.image.0.cast();
+        unsafe {
+            if GdipGetPropertyItemSize(image, key, &mut bytes).0 != 0
+                || !(size_of::<PropertyItem>()..=size_of::<PropertyItem>() + max).contains(&(bytes as usize)) {
+                return Vec::new();
+            }
+            // GDI+ writes the header and its variable-length value into one aligned buffer.
+            let mut buf = vec![PropertyItem::default(); (bytes as usize).div_ceil(size_of::<PropertyItem>())];
+            if GdipGetPropertyItem(image, key, bytes, buf.as_mut_ptr()).0 != 0 {
+                return Vec::new();
+            }
+            let item = buf[0];
+            let base = buf.as_ptr() as usize;
+            let offset = (item.value as usize).saturating_sub(base);
+            if offset < size_of::<PropertyItem>() || offset.saturating_add(item.length as usize) > bytes as usize {
+                return Vec::new();
+            }
+            std::slice::from_raw_parts(item.value.cast::<u8>(), item.length as usize).to_vec()
+        }
+    }
+
+    pub fn advance(&mut self, now: Instant) -> bool {
+        let Some(due) = self.next else { return false };
+        if now < due { return false; }
+        let next = (self.frame + 1) % self.delays.len();
+        if next == 0 && let Some(remaining) = &mut self.repeats {
+            if *remaining == 0 {
+                self.next = None;
+                return false;
+            }
+            *remaining -= 1;
+        }
+        let status = unsafe {
+            GdipImageSelectActiveFrame(self.image.0.cast(), &FrameDimensionTime, next as u32)
+        };
+        if status.0 != 0 {
+            self.next = None;
+            return false;
+        }
+        self.frame = next;
+        self.next = Some(due.max(now - super::TICK) + self.delays[next]);
+        true
+    }
+}
+
 pub(super) struct Overlay {
     window: Window,
     transparency: Transparency,
@@ -453,13 +579,7 @@ impl Overlay {
         unsafe {
             check(GdipGraphicsClear(graphics, 0))?;
         }
-        for mark in marks {
-            match &mark.shape {
-                Shape::Pen { points, color } => self.drawing.stroke(points, *color)?,
-                Shape::Text(at, text) => self.drawing.text(*at, text)?,
-                Shape::Image { data, at, size, rotation } => self.drawing.image(data, *at, *size, *rotation)?,
-            }
-        }
+        self.drawing.marks(marks)?;
         unsafe {
             check(GdipFlush(graphics, FlushIntentionSync))?;
         }
@@ -484,6 +604,26 @@ struct Drawing {
 }
 
 impl Drawing {
+    fn marks(&self, marks: &[Mark]) -> Result<()> {
+        // Keep insertion order within each layer, even when a GIF changes frames.
+        for mark in marks {
+            if let Shape::Image { data: Some(data), at, size, rotation } = &mark.shape {
+                self.image(data, *at, *size, *rotation)?;
+            }
+        }
+        for mark in marks {
+            if let Shape::Text(at, text) = &mark.shape {
+                self.text(*at, text)?;
+            }
+        }
+        for mark in marks {
+            if let Shape::Pen { points, color } = &mark.shape {
+                self.stroke(points, *color)?;
+            }
+        }
+        Ok(())
+    }
+
     fn new(image: &Image, width: i32, height: i32) -> Result<Self> {
         let width = width as f32;
         let height = height as f32;
@@ -640,49 +780,18 @@ impl Drawing {
         Ok(())
     }
 
-    fn image(&self, data: &[u8], at: [u16; 2], size: [u16; 2], rotation: i16) -> Result<()> {
-        let decoder = png::Decoder::new(std::io::Cursor::new(data));
-        let mut reader = decoder.read_info().context("decoding image")?;
-        let output_buffer_size = reader
-            .output_buffer_size()
-            .context("image has no decoded output buffer")?;
-        let mut pixels = vec![0; output_buffer_size];
-        let info = reader.next_frame(&mut pixels).context("reading image")?;
-        ensure!(info.width > 0 && info.height > 0, "empty image");
-        let stride = info.width.checked_mul(4).context("image too wide")?;
-        let pixel_count = (info.width as usize)
-            .checked_mul(info.height as usize)
-            .context("image is too large")?;
-        let rgba_len = pixel_count.checked_mul(4).context("image is too large")?;
-        let decoded_size = info.buffer_size();
-        ensure!(decoded_size <= pixels.len(), "decoded image exceeds output buffer");
-        let samples = info.color_type.samples();
-        ensure!(samples > 0 && decoded_size % samples == 0, "invalid decoded image data");
-        ensure!(decoded_size / samples == pixel_count, "decoded image dimensions do not match data");
-        let mut rgba = Vec::with_capacity(rgba_len);
-        for pixel in pixels[..decoded_size].chunks_exact(samples) {
-            let (r, g, b, a) = match info.color_type {
-                png::ColorType::Rgba => (pixel[0], pixel[1], pixel[2], pixel[3]),
-                png::ColorType::Rgb => (pixel[0], pixel[1], pixel[2], 255),
-                png::ColorType::GrayscaleAlpha => (pixel[0], pixel[0], pixel[0], pixel[1]),
-                png::ColorType::Grayscale => (pixel[0], pixel[0], pixel[0], 255),
-                png::ColorType::Indexed => continue,
-            };
-            rgba.extend_from_slice(&[b, g, r, a]);
-        }
-        let mut bitmap = null_mut();
+    fn image(&self, sticker: &Sticker, at: [u16; 2], size: [u16; 2], rotation: i16) -> Result<()> {
+        let center = self.point(at);
+        let width = f32::from(size[0]) * self.width / f32::from(ANNOTATION_SCALE);
+        let height = f32::from(size[1]) * self.height / f32::from(ANNOTATION_SCALE);
         unsafe {
-            check(GdipCreateBitmapFromScan0(
-                info.width as i32, info.height as i32, stride as i32,
-                PIXEL_FORMAT_32BPP_PARGB, Some(rgba.as_mut_ptr().cast()), &mut bitmap,
-            ))?;
-            let image = Image(bitmap);
-            let center = self.point(at);
+            check(GdipTranslateWorldTransform(self.graphics.0, center.X, center.Y, MatrixOrderPrepend))?;
             check(GdipRotateWorldTransform(self.graphics.0, f32::from(rotation) / 100.0, MatrixOrderPrepend))?;
-            check(GdipDrawImageRect(self.graphics.0, image.0.cast(), center.X - f32::from(size[0]) * self.width / 20000.0,
-                center.Y - f32::from(size[1]) * self.height / 20000.0,
-                f32::from(size[0]) * self.width / 10000.0, f32::from(size[1]) * self.height / 10000.0))?;
+            let drawn = GdipDrawImageRect(
+                self.graphics.0, sticker.image.0.cast(), -width / 2.0, -height / 2.0, width, height,
+            );
             check(GdipResetWorldTransform(self.graphics.0))?;
+            check(drawn)?;
         }
         Ok(())
     }
@@ -691,6 +800,83 @@ impl Drawing {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::Engine;
+
+    #[test]
+    fn gif_stops_on_final_frame_after_requested_repeats() {
+        let _gdi = GdiPlus::new().unwrap();
+        let mut bytes = base64::engine::general_purpose::STANDARD.decode(super::super::TEST_GIF).unwrap();
+        // Set the NETSCAPE2.0 extension to one repeat, then remove it for single playback.
+        bytes[41] = 1;
+        for repeats in [1, 0] {
+            if repeats == 0 {
+                bytes.drain(25..44);
+            }
+            let mut gif = Sticker::new(&bytes).unwrap();
+            assert_eq!(gif.repeats, Some(repeats));
+            for _ in 0..(2 * repeats + 1) {
+                assert!(gif.advance(gif.next.unwrap()));
+            }
+            assert!(!gif.advance(gif.next.unwrap()));
+            assert_eq!(gif.frame, 1);
+            assert_eq!(gif.next, None);
+        }
+    }
+
+    #[test]
+    fn gif_keeps_its_timing_and_stays_under_older_pen_strokes() {
+        let _gdi = GdiPlus::new().unwrap();
+        let bytes = base64::engine::general_purpose::STANDARD.decode(super::super::TEST_GIF).unwrap();
+        let gif = Sticker::new(&bytes).unwrap();
+        assert_eq!(gif.delays, [Duration::from_millis(120), Duration::from_millis(240)]);
+        let first = gif.next.unwrap();
+        let mut pixels = vec![0u32; 100 * 100];
+        let canvas = Image::new(|ptr| unsafe {
+            GdipCreateBitmapFromScan0(
+                100, 100, 400, PIXEL_FORMAT_32BPP_PARGB, Some(pixels.as_mut_ptr().cast()), ptr,
+            )
+        }).unwrap();
+        let drawing = Drawing::new(&canvas, 100, 100).unwrap();
+        let mut marks = super::super::Marks(vec![
+            Mark { id: 1, shape: Shape::Pen { points: vec![[1000, 5000], [9000, 5000]], color: 0x00ff00 } },
+            Mark { id: 2, shape: Shape::Image {
+                data: Some(gif), at: [5000, 5000], size: [8000, 8000], rotation: 0,
+            } },
+        ]);
+        for (ms, color, changed) in [(-1, 0xff0000, false), (0, 0x0000ff, true),
+                                    (239, 0x0000ff, false), (240, 0xff0000, true)] {
+            let now = first + Duration::from_millis((ms + 1) as u64) - Duration::from_millis(1);
+            assert_eq!(marks.animate(now), changed);
+            drawing.marks(&marks.0).unwrap();
+            unsafe { check(GdipFlush(drawing.graphics.0, FlushIntentionSync)).unwrap() };
+            assert_eq!(pixels[3050], OPAQUE | color);
+            assert_eq!(pixels[5050], OPAQUE | 0x00ff00);
+        }
+    }
+
+    #[test]
+    fn rotated_image_stays_centered_and_uses_both_display_axes() {
+        let _gdi = GdiPlus::new().unwrap();
+        let mut pixels = vec![0u32; 320 * 180];
+        let image = Image::new(|ptr| unsafe {
+            GdipCreateBitmapFromScan0(
+                320, 180, 320 * 4, PIXEL_FORMAT_32BPP_PARGB, Some(pixels.as_mut_ptr().cast()), ptr,
+            )
+        }).unwrap();
+        let drawing = Drawing::new(&image, 320, 180).unwrap();
+        let mut data = Vec::new();
+        let mut encoder = png::Encoder::new(&mut data, 16, 16);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.write_header().unwrap().write_image_data(&[255; 16 * 16 * 4]).unwrap();
+        // 80 x 36 pixels rotated around (160, 90) becomes 36 x 80.
+        let sticker = Sticker::new(&data).unwrap();
+        assert!(sticker.next.is_none());
+        drawing.image(&sticker, [5000, 5000], [2500, 2000], 9000).unwrap();
+        unsafe { check(GdipFlush(drawing.graphics.0, FlushIntentionSync)).unwrap() };
+        assert_ne!(pixels[120 * 320 + 160], 0);
+        assert_eq!(pixels[90 * 320 + 190], 0);
+        assert_eq!(pixels[140 * 320 + 160], 0);
+    }
 
     #[test]
     #[ignore = "requires a Windows desktop with DWM"]

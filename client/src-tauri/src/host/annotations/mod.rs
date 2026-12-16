@@ -6,7 +6,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use airhand_proto::session::{
     Annotation, DEFAULT_ANNOTATION_COLOR, DisplayInfo, MAX_ANNOTATION_POINTS,
@@ -17,7 +17,7 @@ use anyhow::{Context, Result, ensure};
 use tokio::sync::watch;
 use tracing::warn;
 
-use self::window::{GdiPlus, Overlay, Transparency, Window};
+use self::window::{GdiPlus, Overlay, Sticker, Transparency, Window};
 
 const TICK: Duration = Duration::from_millis(24);
 const MAX_OVERLAY_PIXELS: u64 = 64 * 1024 * 1024;
@@ -100,7 +100,8 @@ pub(super) fn bounds(display: &DisplayInfo) -> [i32; 4] {
 enum Shape {
     Pen { points: Vec<[u16; 2]>, color: u32 },
     Text([u16; 2], String),
-    Image { data: Vec<u8>, at: [u16; 2], size: [u16; 2], rotation: i16 },
+    // 控制通道上的变换可能早于大块通道上的图片。先在有界的标记列表中保留最新位置。
+    Image { data: Option<Sticker>, at: [u16; 2], size: [u16; 2], rotation: i16 },
 }
 
 struct Mark {
@@ -112,15 +113,17 @@ struct Mark {
 struct Marks(Vec<Mark>);
 
 impl Marks {
-    fn apply(&mut self, op: Annotation) {
-        if let Annotation::Image { id, data: None, at, size, rotation, .. } = &op {
-            if let Some(Mark { shape: Shape::Image { at: old_at, size: old_size, rotation: old_rotation, .. }, .. }) = self.0.iter_mut().find(|m| m.id == *id) {
-                *old_at = *at;
-                *old_size = *size;
-                *old_rotation = *rotation;
+    fn animate(&mut self, now: Instant) -> bool {
+        let mut changed = false;
+        for mark in &mut self.0 {
+            if let Shape::Image { data: Some(image), .. } = &mut mark.shape {
+                changed |= image.advance(now);
             }
-            return;
         }
+        changed
+    }
+
+    fn apply(&mut self, op: Annotation) {
         let mark = match op {
             Annotation::Undo { id, .. } => {
                 self.0.retain(|m| m.id != id);
@@ -139,12 +142,31 @@ impl Marks {
                 id,
                 shape: Shape::Text(at, text),
             },
-            Annotation::Image { id, data: Some(data), at, size, rotation, .. } => {
-                let Ok(data) = base64::engine::general_purpose::STANDARD.decode(data) else { return };
-                if data.len() > airhand_proto::session::MAX_ANNOTATION_IMAGE_BYTES { return; }
+            Annotation::Image { id, data, at, size, rotation, .. } => {
+                let data = if let Some(encoded) = data {
+                    let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(encoded) else { return };
+                    if bytes.len() > airhand_proto::session::MAX_ANNOTATION_IMAGE_BYTES { return; }
+                    let Ok(image) = Sticker::new(&bytes) else { return };
+                    Some(image)
+                } else {
+                    None
+                };
+                if let Some(existing) = self.0.iter_mut().find(|m| m.id == id) {
+                    if let Shape::Image {
+                        data: current, at: old_at, size: old_size, rotation: old_rotation,
+                    } = &mut existing.shape {
+                        if let Some(image) = data {
+                            current.get_or_insert(image);
+                        } else {
+                            *old_at = at;
+                            *old_size = size;
+                            *old_rotation = rotation;
+                        }
+                    }
+                    return;
+                }
                 Mark { id, shape: Shape::Image { data, at, size, rotation } }
             }
-            Annotation::Image { .. } => return,
             Annotation::Clear => return,
         };
         if let Some(existing) = self.0.iter_mut().find(|m| m.id == mark.id) {
@@ -221,7 +243,12 @@ fn run(
                 .context("preparing the annotation overlay")?;
         }
         layers.retain(|layer| !layer.marks.0.is_empty());
-        for layer in layers.iter_mut().filter(|l| l.dirty) {
+        let now = Instant::now();
+        for layer in &mut layers {
+            layer.dirty |= layer.marks.animate(now);
+            if !layer.dirty {
+                continue;
+            }
             if stop.load(Ordering::Relaxed) {
                 return Ok(());
             }
@@ -278,8 +305,30 @@ fn apply(layers: &mut Vec<Layer>, message: Message, transparency: Transparency) 
 }
 
 #[cfg(test)]
+const TEST_GIF: &str = "R0lGODlhEAAQAIEAAP8AAAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQADAAAACwAAAAAEAAQAAAIHQABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFgQEBACH5BAEYAAEALAAAAAAQABAAgQAA/wAAAAAAAAAAAAgdAAEIHEiwoMGDCBMqXMiwocOHECNKnEixosWBAQEAOw==";
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn image_and_transforms_can_arrive_on_either_lane_first() {
+        let _gdi = GdiPlus::new().unwrap();
+        let image = |data, size| Annotation::Image {
+            display: "test".into(), id: 1, data, at: [5000, 5000], size, rotation: 0,
+        };
+        let create = image(Some(TEST_GIF.into()), [1200, 2200]);
+        let change = image(None, [2500, 1700]);
+        for ops in [[create.clone(), change.clone()], [change, create]] {
+            let mut marks = Marks::default();
+            for op in ops {
+                marks.apply(op);
+            }
+            assert_eq!(marks.0.len(), 1);
+            assert!(matches!(&marks.0[0].shape,
+                Shape::Image { data: Some(_), size: [2500, 1700], .. }));
+        }
+    }
 
     #[test]
     fn batches_append_to_the_same_stroke_and_undo_removes_it() {

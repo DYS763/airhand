@@ -69,8 +69,8 @@ use crate::{LinkConfig, Problem, ServerState};
 use airhand_proto::files::{FileEntry, FileError};
 use std::collections::HashMap;
 
-/// 控制台发来的单条消息上限（剪贴板文本最多 1 MiB，JSON 转义后可能变大）
-pub const MAX_MESSAGE: usize = 4 << 20;
+/// 贴图的 Base64 正文，另留 4 KiB 给 JSON 字段和转义后的显示器名。
+pub const MAX_MESSAGE: usize = airhand_proto::session::MAX_ANNOTATION_BASE64 + 4096;
 /// 发往控制台的消息最多排这么多条、这么多字节。被控端的在途帧控制让画面不会积压，
 /// 排满了说明控制台那边已经停止接收（例如电脑睡眠了），直接断开
 const OUTBOX: usize = 1024;
@@ -801,6 +801,26 @@ mod tests {
     use std::convert::Infallible;
     use std::pin::Pin;
     use std::task::{Context, Poll};
+
+    #[test]
+    fn largest_annotation_fits_console_and_bulk_lane() {
+        use airhand_proto::session::{ControllerMsg, MAX_ANNOTATION_BASE64};
+        let text = json!({
+            "id": 1, "cmd": "annotation", "sid": 2, "bounds": [-1920, 0, 1920, 1080],
+            "op": { "type": "image", "display": "\\".repeat(128), "id": 1,
+                    "data": "A".repeat(MAX_ANNOTATION_BASE64 - 1) + "=",
+                    "at": [5000, 5000], "size": [1238, 2200], "rotation": -18000 }
+        }).to_string();
+        assert!(text.len() <= MAX_MESSAGE);
+        let req: Request = serde_json::from_str(&text).unwrap();
+        let Call::Session(Command::Annotation { op, bounds, .. }) = req.call else {
+            panic!("expected an annotation")
+        };
+        assert!(op.valid());
+        let msg = ControllerMsg::Annotation { op, bounds };
+        let bytes = airhand_proto::framing::encode_with_spare(&msg, 0);
+        assert!(bytes.len() + airhand_proto::handshake::SEAL_OVERHEAD <= msg.lane().max_frame_size());
+    }
 
     /// 前端（client/src/lib/ack.ts 的 ackMessage）发的二进制确认
     #[test]

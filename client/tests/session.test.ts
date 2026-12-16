@@ -4,6 +4,7 @@ import fs from "node:fs";
 import vm from "node:vm";
 import { stripTypeScriptTypes } from "node:module";
 import { ConnectionAttempt } from "../src/lib/connection-attempt.ts";
+import { initialImageSize } from "../src/lib/annotation-image.ts";
 import { renderPlan } from "../src/lib/enhance.ts";
 import { fitSize, stricter, viewMaxShort } from "../src/lib/fit.ts";
 import * as media from "../src/lib/media.ts";
@@ -68,6 +69,10 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any, clipboa
   const timers: (() => void)[] = [];
   const storeState: any = { enhance: "off", decoders: ["h264"] };
   const sandbox: any = { console, performance, clearTimeout, setTimeout, queueMicrotask, ConnectionAttempt, SessionAnnotations, OS: "win",
+    initialImageSize,
+    prepareImage: async (_file: File, gif: boolean) => ({
+      width: 16, height: 16, data: gif ? "image/gif" : "image/png", format: gif ? "gif" : "preview",
+    }),
     fitSize, stricter, viewMaxShort, renderPlan, media, hitTest, layoutTiles, placeDisplays, RemoteInput, devicePixelRatio: 1,
     codecUsable: () => true, bestCodec: () => "h264",
     store: { get: () => storeState },
@@ -226,6 +231,23 @@ test("批注仅在被控端确认仅观看且批注可用时发送，并携带�
   session.onEvent({ type: "viewOnly", enabled: true });
   assert.equal(session.annotationAvailable, null);
   assert.equal(session.canAnnotate, false);
+});
+
+test("被控端明确支持 GIF 时发送动图，旧版省略能力字段时回退到静态预览", async () => {
+  const { session } = sessionHarness();
+  Object.assign(session, {
+    sid: 7, state: "live", hostPlatform: "windows",
+    displays: [{ index: 0, name: "main", x: 0, y: 0, width: 1920, height: 1080 }],
+  });
+  session.onEvent({ type: "viewOnly", enabled: true });
+  const sent: string[] = [];
+  session.annotations.addImage = async (_display: string, data: string) => { sent.push(data); return true; };
+  const file = new File(["GIF89a"], "test.gif", { type: "image/gif" });
+  session.onEvent({ type: "annotationReady", available: true, gif: true });
+  assert.equal(await session.addOverlayImage(file), true);
+  session.onEvent({ type: "annotationReady", available: true });
+  assert.equal(await session.addOverlayImage(file), "preview");
+  assert.deepEqual(sent, ["image/gif", "image/png"]);
 });
 
 test("诊断日志保留被控端批注失败与恢复的记录，排除会话凭据和内容", () => {

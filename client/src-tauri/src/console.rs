@@ -178,6 +178,31 @@ fn to_tungstenite(m: WsMessage) -> Message {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn large_image_and_next_command_share_the_same_socket() {
+        use tokio_tungstenite::{WebSocketStream, tungstenite::protocol::Role};
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        let config = WebSocketConfig::default().max_message_size(Some(MAX_MESSAGE));
+        let mut reader = WebSocketStream::from_raw_socket(server, Role::Server, Some(config)).await;
+        let mut writer = WebSocketStream::from_raw_socket(client, Role::Client, None).await;
+        let data = "A".repeat(airhand_proto::session::MAX_ANNOTATION_BASE64 - 1) + "=";
+        let image = format!(r#"{{"cmd":"annotation","sid":1,"op":{{"type":"image","id":1,"display":"test","at":[5000,5000],"size":[1000,2000],"rotation":0,"data":"{data}"}},"bounds":[0,0,1920,1080]}}"#);
+        let messages = [Message::Text(image.into()), Message::Text(r#"{"id":2,"cmd":"ping"}"#.into())];
+        tokio::join!(
+            async {
+                for m in &messages {
+                    writer.send(m.clone()).await.unwrap();
+                }
+            },
+            async {
+                for m in &messages {
+                    let got = reader.next().await.unwrap().unwrap();
+                    assert!(got == *m);
+                }
+            }
+        );
+    }
+
     #[test]
     fn token_comparison() {
         assert!(same(b"abc", b"abc"));

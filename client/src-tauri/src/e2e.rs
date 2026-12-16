@@ -232,7 +232,8 @@ async fn e2e_windows_view_only_annotations() {
                         assert!(!watching && !on && !failed);
                         mute_offered = true;
                     }
-                    FromHost::Control(HostMsg::AnnotationReady { available, detail }) => {
+                    FromHost::Control(HostMsg::AnnotationReady { available, detail, gif }) => {
+                        assert_eq!(gif, Some(true));
                         assert_eq!(available, watching, "{detail:?}");
                         break;
                     }
@@ -284,7 +285,7 @@ async fn e2e_windows_view_only_annotations() {
     host.gate().set_annotations_disabled(true);
     wait_control(&mut recv, |msg| {
         matches!(msg,
-            HostMsg::AnnotationReady { available: false, detail: Some(detail) }
+            HostMsg::AnnotationReady { available: false, detail: Some(detail), .. }
             if detail == "disabledByHost"
         )
     })
