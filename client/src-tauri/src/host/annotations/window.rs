@@ -1,6 +1,7 @@
 use std::ffi::c_void;
+use std::io::Cursor;
 use std::ptr::null_mut;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use airhand_proto::session::{ANNOTATION_SCALE, DEFAULT_ANNOTATION_COLOR, DisplayInfo};
@@ -38,6 +39,10 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, w};
+use image::{AnimationDecoder, ImageDecoder};
+use image::codecs::png::PngDecoder;
+use image::codecs::webp::WebPDecoder;
+use image::metadata::LoopCount;
 
 use super::{Mark, Shape};
 
@@ -366,48 +371,128 @@ fn gif_repeats(data: &[u8]) -> Option<u16> {
     Some(0)
 }
 
-// GDI+ lazily reads from the stream. Keep it alive until the bitmap is disposed.
-pub(super) struct Sticker {
+// Keep just the current composited frame and decoder state, even for long animations.
+struct Animation {
+    source: Arc<[u8]>,
+    frames: image::Frames<'static>,
+}
+
+impl Animation {
+    fn open(source: Arc<[u8]>) -> Result<(Self, Option<u32>)> {
+        let input = Cursor::new(source.clone());
+        let (frames, loops) = if source.starts_with(b"RIFF") {
+            let decoder = WebPDecoder::new(input)?;
+            check_size(decoder.dimensions())?;
+            ensure!(decoder.has_animation(), "expected animated WebP");
+            let loops = decoder.loop_count();
+            (decoder.into_frames(), loops)
+        } else {
+            let decoder = PngDecoder::new(input)?;
+            check_size(decoder.dimensions())?;
+            let decoder = decoder.apng()?;
+            let loops = decoder.loop_count();
+            (decoder.into_frames(), loops)
+        };
+        let repeats = match loops {
+            LoopCount::Infinite => None,
+            LoopCount::Finite(n) => Some(n.get() - 1),
+        };
+        Ok((Self { source, frames }, repeats))
+    }
+}
+
+fn check_size((w, h): (u32, u32)) -> Result<()> {
+    ensure!((1..=8_388_608).contains(&(u64::from(w) * u64::from(h))), "invalid sticker size");
+    Ok(())
+}
+
+// The bitmap must be destroyed before its GDI+ stream or pixel storage.
+struct StickerBitmap {
     image: Image,
-    _stream: IStream,
+    _stream: Option<IStream>,
+    _pixels: Vec<u8>,
+}
+
+impl StickerBitmap {
+    fn from_frame(frame: image::Frame) -> Result<Self> {
+        let buffer = frame.into_buffer();
+        let (w, h) = buffer.dimensions();
+        check_size((w, h))?;
+        let mut pixels = buffer.into_raw();
+        for pixel in pixels.chunks_exact_mut(4) {
+            pixel.swap(0, 2);
+            let alpha = u16::from(pixel[3]);
+            for channel in &mut pixel[..3] {
+                *channel = ((u16::from(*channel) * alpha + 127) / 255) as u8;
+            }
+        }
+        let image = Image::new(|ptr| unsafe {
+            GdipCreateBitmapFromScan0(w as i32, h as i32, (w * 4) as i32,
+                PIXEL_FORMAT_32BPP_PARGB, Some(pixels.as_mut_ptr()), ptr)
+        })?;
+        Ok(Self { image, _stream: None, _pixels: pixels })
+    }
+}
+
+pub(super) struct Sticker {
+    bitmap: StickerBitmap,
+    animation: Option<Animation>,
     delays: Vec<Duration>,
     frame: usize,
-    next: Option<Instant>,
-    repeats: Option<u16>,
+    pub(super) next: Option<Instant>,
+    repeats: Option<u32>,
+}
+
+fn delay(frame: &image::Frame) -> Duration {
+    let duration = Duration::from(frame.delay());
+    // Match the browser's minimum animation delay.
+    if duration <= Duration::from_millis(10) { Duration::from_millis(100) } else { duration }
 }
 
 impl Sticker {
     pub fn new(data: &[u8]) -> Result<Self> {
         let gif = data.starts_with(b"GIF89a") || data.starts_with(b"GIF87a");
-        let (width, height) = if gif {
+        if gif {
             ensure!(data.len() >= 13, "truncated GIF");
-            (u16::from_le_bytes([data[6], data[7]]) as u32,
-             u16::from_le_bytes([data[8], data[9]]) as u32)
+            check_size((u16::from_le_bytes([data[6], data[7]]) as u32,
+                        u16::from_le_bytes([data[8], data[9]]) as u32))?;
         } else {
-            let info = png::Decoder::new(std::io::Cursor::new(data)).read_info()?;
-            (info.info().width, info.info().height)
-        };
-        let pixels = u64::from(width) * u64::from(height);
-        ensure!((1..=8_388_608).contains(&pixels), "invalid sticker size");
+            let animated = if data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WEBP") {
+                true
+            } else {
+                let reader = png::Decoder::new(Cursor::new(data)).read_info()?;
+                check_size((reader.info().width, reader.info().height))?;
+                reader.info().animation_control.is_some()
+            };
+            if animated {
+                let (mut animation, repeats) = Animation::open(Arc::from(data))?;
+                let first = animation.frames.next().context("missing first frame")??;
+                let duration = delay(&first);
+                return Ok(Self {
+                    bitmap: StickerBitmap::from_frame(first)?, animation: Some(animation),
+                    delays: vec![duration], frame: 0, next: Some(Instant::now() + duration), repeats,
+                });
+            }
+        }
         let stream = unsafe { SHCreateMemStream(Some(data)) }.context("creating image stream")?;
         let image = Image::new(|ptr| unsafe { GdipCreateBitmapFromStream(&stream, ptr) })?;
-        let mut count = 1;
-        if gif {
-            unsafe { check(GdipImageGetFrameCount(image.0.cast(), &FrameDimensionTime, &mut count))? };
-        }
         let mut sticker = Self {
-            image, _stream: stream, delays: Vec::new(), frame: 0, next: None, repeats: None,
+            bitmap: StickerBitmap { image, _stream: Some(stream), _pixels: Vec::new() },
+            animation: None, delays: Vec::new(), frame: 0, next: None, repeats: None,
         };
-        if count > 1 {
-            let delays = sticker.frame_delays(count as usize * 4);
-            for i in 0..count as usize {
-                let cs = delays.get(i * 4..i * 4 + 4)
-                    .map(|v| u32::from_le_bytes(v.try_into().unwrap())).unwrap_or(10);
-                // Browsers treat 0 and 1 centisecond delays as 100 ms.
-                sticker.delays.push(Duration::from_millis(if cs < 2 { 100 } else { u64::from(cs) * 10 }));
+        if gif {
+            let mut count = 1;
+            unsafe { check(GdipImageGetFrameCount(sticker.bitmap.image.0.cast(), &FrameDimensionTime, &mut count))? };
+            if count > 1 {
+                let delays = sticker.frame_delays(count as usize * 4);
+                for i in 0..count as usize {
+                    let cs = delays.get(i * 4..i * 4 + 4)
+                        .map(|v| u32::from_le_bytes(v.try_into().unwrap())).unwrap_or(10);
+                    sticker.delays.push(Duration::from_millis(if cs < 2 { 100 } else { u64::from(cs) * 10 }));
+                }
+                sticker.repeats = gif_repeats(data).map(u32::from);
+                sticker.next = Some(Instant::now() + sticker.delays[0]);
             }
-            sticker.repeats = gif_repeats(data);
-            sticker.next = Some(Instant::now() + sticker.delays[0]);
         }
         Ok(sticker)
     }
@@ -415,7 +500,7 @@ impl Sticker {
     fn frame_delays(&self, max: usize) -> Vec<u8> {
         let key = PropertyTagFrameDelay;
         let mut bytes = 0;
-        let image = self.image.0.cast();
+        let image = self.bitmap.image.0.cast();
         unsafe {
             if GdipGetPropertyItemSize(image, key, &mut bytes).0 != 0
                 || !(size_of::<PropertyItem>()..=size_of::<PropertyItem>() + max).contains(&(bytes as usize)) {
@@ -437,25 +522,59 @@ impl Sticker {
     }
 
     pub fn advance(&mut self, now: Instant) -> bool {
-        let Some(due) = self.next else { return false };
+        let Some(mut due) = self.next else { return false };
         if now < due { return false; }
-        let next = (self.frame + 1) % self.delays.len();
-        if next == 0 && let Some(remaining) = &mut self.repeats {
-            if *remaining == 0 {
-                self.next = None;
-                return false;
+        // Deadlines are relative to the original timeline, never the last repaint.
+        // Decode skipped deltas, but upload only the final visible frame.
+        let mut pending = None;
+        let mut changed = false;
+        for _ in 0..16 {
+            self.next = None;
+            let mut frame = self.animation.as_mut().and_then(|a| a.frames.next());
+            let wrap = if self.animation.is_some() { frame.is_none() } else { self.frame + 1 == self.delays.len() };
+            if wrap {
+                // Skip whole cycles after a stalled overlay without decoding them.
+                let cycle: Duration = self.delays.iter().sum();
+                let elapsed = now.duration_since(due);
+                let skipped = (elapsed.as_nanos() / cycle.as_nanos()).min(u32::MAX as u128) as u32;
+                if let Some(left) = &mut self.repeats {
+                    if *left <= skipped { break; }
+                    *left -= skipped + 1;
+                }
+                due += cycle * skipped;
+                if let Some(animation) = &mut self.animation {
+                    let Ok((fresh, _)) = Animation::open(animation.source.clone()) else { break };
+                    *animation = fresh;
+                    frame = animation.frames.next();
+                }
+                self.frame = 0;
+            } else {
+                self.frame += 1;
             }
-            *remaining -= 1;
+            if self.animation.is_some() {
+                let Some(Ok(frame)) = frame else { break };
+                if self.frame == self.delays.len() { self.delays.push(delay(&frame)); }
+                pending = Some(frame);
+            }
+            changed = true;
+            due += self.delays[self.frame];
+            self.next = Some(due);
+            if due > now { break; }
+            if self.repeats == Some(0) && self.animation.is_none() && self.frame + 1 == self.delays.len() {
+                self.next = None;
+                break;
+            }
         }
-        let status = unsafe {
-            GdipImageSelectActiveFrame(self.image.0.cast(), &FrameDimensionTime, next as u32)
-        };
-        if status.0 != 0 {
+        if !changed { return false; }
+        if let Some(frame) = pending {
+            let Ok(bitmap) = StickerBitmap::from_frame(frame) else { self.next = None; return false };
+            self.bitmap = bitmap;
+        } else if unsafe {
+            GdipImageSelectActiveFrame(self.bitmap.image.0.cast(), &FrameDimensionTime, self.frame as u32)
+        }.0 != 0 {
             self.next = None;
             return false;
         }
-        self.frame = next;
-        self.next = Some(due.max(now - super::TICK) + self.delays[next]);
         true
     }
 }
@@ -788,7 +907,7 @@ impl Drawing {
             check(GdipTranslateWorldTransform(self.graphics.0, center.X, center.Y, MatrixOrderPrepend))?;
             check(GdipRotateWorldTransform(self.graphics.0, f32::from(rotation) / 100.0, MatrixOrderPrepend))?;
             let drawn = GdipDrawImageRect(
-                self.graphics.0, sticker.image.0.cast(), -width / 2.0, -height / 2.0, width, height,
+                self.graphics.0, sticker.bitmap.image.0.cast(), -width / 2.0, -height / 2.0, width, height,
             );
             check(GdipResetWorldTransform(self.graphics.0))?;
             check(drawn)?;
@@ -801,6 +920,45 @@ impl Drawing {
 mod tests {
     use super::*;
     use base64::Engine;
+
+    #[test]
+    fn webp_and_apng_use_milliseconds_and_stop_after_two_plays() {
+        let _gdi = GdiPlus::new().unwrap();
+        for data in [
+            "UklGRoQAAABXRUJQVlA4WAoAAAACAAAADwAADwAAQU5JTQYAAAAAAAAAAgBBTk1GKAAAAAAAAAAAAA8AAA8AAHgAAAJWUDhMDwAAAC8PwAMABxD9j/4HIqL/AQBBTk1GKAAAAAAAAAAAAA8AAA8AAPAAAABWUDhMDwAAAC8PwAMABxDR//4HIqL/AQA=",
+            "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAACGFjVEwAAAACAAAAAh2D8lwAAAAaZmNUTAAAAAAAAAAQAAAAEAAAAAAAAAAAAHgD6AAAL1fmuwAAACVJREFUeJxj/M/A8J+BAsBEieZRAyCAiYFCwDRqAMOoAQyUGwAAWG0CHi7JjB8AAAAaZmNUTAAAAAEAAAAQAAAAEAAAAAAAAAAAAPAD6AAANbL3PAAAAClmZEFUAAAAAnicY2Rg+P+fgQLARInmUQMggImBQsA0agDDqAEMlBsAAFZvAh5DkFGpAAAAAElFTkSuQmCC",
+        ] {
+            let bytes = base64::engine::general_purpose::STANDARD.decode(data).unwrap();
+            let mut sticker = Sticker::new(&bytes).unwrap();
+            let due = sticker.next.unwrap();
+            assert_eq!(sticker.delays[0], Duration::from_millis(120));
+            assert_eq!(sticker.repeats, Some(1));
+            assert_eq!(&sticker.bitmap._pixels[..4], &[0, 0, 255, 255]);
+            assert!(sticker.advance(due));
+            assert_eq!(&sticker.bitmap._pixels[..4], &[255, 0, 0, 255]);
+            assert_eq!(sticker.next, Some(due + Duration::from_millis(240)));
+            assert!(sticker.advance(due + Duration::from_millis(365)));
+            assert_eq!(sticker.frame, 1);
+            assert!(!sticker.advance(due + Duration::from_millis(600)));
+            assert!(sticker.next.is_none());
+        }
+    }
+
+    #[test]
+    fn delayed_gif_repaint_keeps_the_original_timeline() {
+        let _gdi = GdiPlus::new().unwrap();
+        let mut bytes = base64::engine::general_purpose::STANDARD.decode(super::super::TEST_GIF).unwrap();
+        for i in 0..bytes.len() - 5 {
+            if bytes[i..i+3] == [0x21, 0xf9, 4] { bytes[i + 4] = 2; }
+        }
+        let mut gif = Sticker::new(&bytes).unwrap();
+        let start = gif.next.unwrap() - Duration::from_millis(20);
+        for ms in [24, 86, 111, 60_013, 60_039] {
+            gif.advance(start + Duration::from_millis(ms));
+            assert_eq!(gif.frame, (ms / 20 % 2) as usize);
+            assert_eq!(gif.next, Some(start + Duration::from_millis((ms / 20 + 1) * 20)));
+        }
+    }
 
     #[test]
     fn gif_stops_on_final_frame_after_requested_repeats() {

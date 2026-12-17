@@ -1252,6 +1252,23 @@ kbd {
   opacity: 0.45;
   cursor: default;
 }
+.dd-item.audio-volume {
+  display: grid;
+  grid-template-columns: auto minmax(90px, 1fr) auto;
+  gap: 10px;
+}
+.dd-item.audio-volume input[type="range"] {
+  min-width: 90px;
+}
+.dd-item.audio-volume:has(:disabled) {
+  opacity: 0.45;
+}
+.dd-item.audio-volume span:last-child {
+  min-width: 3em;
+  text-align: right;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
 .shortcut-modes {
   border: 0;
   margin: 0;

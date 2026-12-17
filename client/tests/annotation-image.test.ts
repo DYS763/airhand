@@ -1,6 +1,25 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { initialImageSize, prepareImage, scaleImage, transformImage } from "../src/lib/annotation-image.ts";
+import { animationFormat, initialImageSize, prepareImage, scaleImage, transformImage } from "../src/lib/annotation-image.ts";
+
+test("根据容器识别 WebP 动图与 APNG，保留普通 WebP 和 PNG 的静态处理", async () => {
+  const webp = Buffer.from("UklGRoQAAABXRUJQVlA4WAoAAAACAAAADwAADwAAQU5JTQYAAAAAAAAAAgBBTk1GKAAAAAAAAAAAAA8AAA8AAHgAAAJWUDhMDwAAAC8PwAMABxD9j/4HIqL/AQBBTk1GKAAAAAAAAAAAAA8AAA8AAPAAAABWUDhMDwAAAC8PwAMABxDR//4HIqL/AQA=", "base64");
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAACGFjVEwAAAACAAAAAh2D8lwAAAAaZmNUTAAAAAAAAAAQAAAAEAAAAAAAAAAAAHgD6AAAL1fmuwAAACVJREFUeJxj/M/A8J+BAsBEieZRAyCAiYFCwDRqAMOoAQyUGwAAWG0CHi7JjB8AAAAaZmNUTAAAAAEAAAAQAAAAEAAAAAAAAAAAAPAD6AAANbL3PAAAAClmZEFUAAAAAnicY2Rg+P+fgQLARInmUQMggImBQsA0agDDqAEMlBsAAFZvAh5DkFGpAAAAAElFTkSuQmCC", "base64");
+  assert.equal(await animationFormat(new Blob([webp])), "webp");
+  assert.equal(await animationFormat(new Blob([png])), "apng");
+  const metadata = Buffer.alloc(8192);
+  metadata.writeUInt32BE(metadata.length - 12);
+  metadata.write("tEXt", 4);
+  assert.equal(await animationFormat(new Blob([png.subarray(0, 33), metadata, png.subarray(33)])), "apng");
+  webp[20] = 0;
+  assert.equal(await animationFormat(new Blob([webp])), null);
+  assert.equal(await animationFormat(new Blob([png.subarray(0, 33), png.subarray(91)])), null);
+  webp[20] = 2;
+  webp.fill(255, 24, 30);
+  assert.equal(await animationFormat(new Blob([webp])), "invalid");
+  png.writeUInt32BE(999999, 16);
+  assert.equal(await animationFormat(new Blob([png])), "invalid");
+});
 
 test("GIF 在解码前拒绝截断、尺寸超限或超过 8 MiB 的文件", async () => {
   const cases = [

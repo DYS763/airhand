@@ -196,6 +196,7 @@ export class RemoteSession implements GamepadTarget {
   /** null 表示还在等被控端上报批注可用性。 */
   annotationAvailable: boolean | null = null;
   private annotationGif = false;
+  private annotationAnimatedImages = false;
   annotationDetail: string | null = null;
   private readonly diagnosticEvents: string[] = [];
   private readonly annotations = new SessionAnnotations(
@@ -312,8 +313,9 @@ export class RemoteSession implements GamepadTarget {
   async addOverlayImage(file: File) {
     const sid = this.sid;
     const display = this.displays[this.shown[0]];
-    if (!this.canAnnotate || sid === null || !display || !file.type.startsWith("image/") || file.size > 32 * 1024 * 1024) return false;
-    const image = await prepareImage(file, this.annotationGif).catch(() => null);
+    if (!this.canAnnotate || sid === null || !display || file.size > 32 * 1024 * 1024) return false;
+    if (!file.type.startsWith("image/") && !/\.(apng|webp)$/i.test(file.name)) return false;
+    const image = await prepareImage(file, this.annotationGif, this.annotationAnimatedImages).catch(() => null);
     if (!image || this.sid !== sid || !this.canAnnotate) return false;
     const current = this.displays[this.shown[0]];
     if (current?.name !== display.name) return false;
@@ -328,6 +330,7 @@ export class RemoteSession implements GamepadTarget {
   }
   /** 播放远程声音（用户开关；实际只在当前查看的会话上播放） */
   audioEnabled = true;
+  audioVolume = 1;
   /** 对方报告本会话的静音请求，null = 还没收到或不支持。和本机播放、标签页前后台无关。 */
   hostMute: boolean | null = null;
   hostMuteFailed = false;
@@ -999,6 +1002,7 @@ export class RemoteSession implements GamepadTarget {
         if (!this.annotationMode) return;
         this.annotationAvailable = ev.available;
         this.annotationGif = ev.gif === true;
+        this.annotationAnimatedImages = ev.animatedImages === true;
         this.annotationDetail = ev.available ? null : ev.detail ?? null;
         this.recordDiagnostic("annotationReady", { available: ev.available, detail: this.annotationDetail });
         if (this.canAnnotate) this.layoutAnnotations();
@@ -1730,6 +1734,12 @@ export class RemoteSession implements GamepadTarget {
     this.audioEnabled = v;
     if (v && this.notice?.kind === "noOpus") this.notice = null;
     this.syncAudio();
+    this.emit();
+  }
+
+  setAudioVolume(v: number) {
+    this.audioVolume = Math.max(0, Math.min(1, Number.isFinite(v) ? v : 1));
+    this.audio.setVolume(this.audioVolume);
     this.emit();
   }
 

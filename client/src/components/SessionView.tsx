@@ -563,6 +563,18 @@ export function SessionView({ s }: { s: RemoteSession }) {
                     onChange={(e) => s.setAudioEnabled(e.target.checked)}
                   />
                 </label>
+                <label className="dd-item audio-volume">
+                  <span>{t("session.volume")}</span>
+                  <input
+                    type="range" min={0} max={100} step={1}
+                    aria-label={t("session.volume")}
+                    aria-valuetext={`${Math.round(s.audioVolume * 100)}%`}
+                    value={Math.round(s.audioVolume * 100)}
+                    disabled={!s.audioEnabled}
+                    onChange={(e) => s.setAudioVolume(e.target.valueAsNumber / 100)}
+                  />
+                  <span>{Math.round(s.audioVolume * 100)}%</span>
+                </label>
                 {s.hostMute !== null && (
                   <label className="dd-item toggle" htmlFor={hostMuteId}>
                     <span>
@@ -790,10 +802,10 @@ export function SessionView({ s }: { s: RemoteSession }) {
           if (!live) return;
           e.preventDefault();
           setDropping(false);
-          const image = [...e.dataTransfer.files].find((f) => f.type.startsWith("image/"));
+          const image = [...e.dataTransfer.files].find((f) => f.type.startsWith("image/") || /\.(apng|webp)$/i.test(f.name));
           if (image && s.canAnnotate) {
             void s.addOverlayImage(image).then((result) => {
-              setToast(t(result === "preview" ? "session.gifPreview" : result ? "session.imageAdded" : "session.imageFailed"));
+              setToast(t(result === "preview" ? "session.animationPreview" : result ? "session.imageAdded" : "session.imageFailed"));
             });
             return;
           }

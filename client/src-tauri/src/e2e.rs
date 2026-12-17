@@ -232,8 +232,9 @@ async fn e2e_windows_view_only_annotations() {
                         assert!(!watching && !on && !failed);
                         mute_offered = true;
                     }
-                    FromHost::Control(HostMsg::AnnotationReady { available, detail, gif }) => {
+                    FromHost::Control(HostMsg::AnnotationReady { available, detail, gif, animated_images }) => {
                         assert_eq!(gif, Some(true));
+                        assert_eq!(animated_images, Some(true));
                         assert_eq!(available, watching, "{detail:?}");
                         break;
                     }

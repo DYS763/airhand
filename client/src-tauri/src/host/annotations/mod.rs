@@ -210,7 +210,14 @@ fn run(
     let mut layers: Vec<Layer> = Vec::new();
     while !stop.load(Ordering::Relaxed) {
         Window::pump_messages();
-        let first = match rx.recv_timeout(TICK) {
+        // Count drawing time against the frame duration. Keep the regular
+        // desktop check interval when no animation is due sooner.
+        let now = Instant::now();
+        let wait = layers.iter().flat_map(|l| &l.marks.0).filter_map(|m| match &m.shape {
+            Shape::Image { data: Some(image), .. } => image.next,
+            _ => None,
+        }).min().map_or(TICK, |due| due.saturating_duration_since(now).min(TICK));
+        let first = match rx.recv_timeout(wait) {
             Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => break,
             Ok(message) => Some(message),

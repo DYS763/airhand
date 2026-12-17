@@ -251,6 +251,8 @@ pub enum SessionEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         detail: Option<String>,
         gif: bool,
+        #[serde(rename = "animatedImages")]
+        animated_images: bool,
     },
     /// 会话开始了。`codecs` / `actions` 里只有本机认识的；本机不认识的平台（对方的版本更新）报成 `linux`。
     /// `current`：第 0 路画面是哪个显示器；`shown`：每一路画面是哪个显示器（见 [`SessionEvent::Displays`]）；
@@ -1036,11 +1038,12 @@ pub(super) async fn run(
                         keyboard: grant.keyboard,
                     });
                 }
-                HostMsg::AnnotationReady { available, detail, gif } => {
+                HostMsg::AnnotationReady { available, detail, gif, animated_images } => {
                     let _ = out.event(SessionEvent::AnnotationReady {
                         available,
                         detail,
                         gif: gif.unwrap_or(false),
+                        animated_images: animated_images.unwrap_or(false),
                     });
                 }
             }

@@ -21,16 +21,46 @@ function dataURL(blob: Blob) {
   });
 }
 
-export async function prepareImage(file: File, allowGif = true) {
-  const header = await file.slice(0, 10).arrayBuffer();
-  const signature = String.fromCharCode(...new Uint8Array(header).subarray(0, 6));
-  const gif = signature === "GIF87a" || signature === "GIF89a";
-  if (gif) {
-    if (header.byteLength < 10 || file.size > MAX_IMAGE_BYTES) return null;
-    const view = new DataView(header);
+// Check container flags and chunk boundaries, including APNG files named .png.
+export async function animationFormat(file: Blob) {
+  const header = await file.slice(0, 4096).arrayBuffer();
+  const bytes = new Uint8Array(header);
+  const view = new DataView(header);
+  const signature = String.fromCharCode(...bytes.subarray(0, 16));
+  if (/^GIF8[79]a/.test(signature)) {
+    if (bytes.length < 10) return "invalid";
     const pixels = view.getUint16(6, true) * view.getUint16(8, true);
-    if (!pixels || pixels > MAX_PIXELS) return null;
+    return pixels && pixels <= MAX_PIXELS ? "gif" : "invalid";
   }
+  if (signature.startsWith("RIFF") && signature.slice(8, 16) === "WEBPVP8X" && (bytes[20] & 2)) {
+    if (bytes.length < 30) return "invalid";
+    const dimension = (i: number) => 1 + bytes[i] + 256 * bytes[i + 1] + 65536 * bytes[i + 2];
+    return dimension(24) * dimension(27) <= MAX_PIXELS ? "webp" : "invalid";
+  }
+  if (signature.startsWith("\x89PNG\r\n\x1a\n") && bytes.length >= 33) {
+    // Most PNGs reach IDAT in the header. Skip large metadata without reading the pixel data.
+    let chunks = view, start = 0;
+    for (let pos = 33; pos + 12 <= file.size;) {
+      if (pos + 8 > start + chunks.byteLength) {
+        start = pos;
+        chunks = new DataView(await file.slice(start, start + 4096).arrayBuffer());
+      }
+      const offset = pos - start;
+      const type = chunks.getUint32(offset + 4);
+      if (type === 0x49444154) break; // IDAT
+      if (type === 0x6163544c) { // acTL
+        const pixels = view.getUint32(16) * view.getUint32(20);
+        return pixels && pixels <= MAX_PIXELS ? "apng" : "invalid";
+      }
+      pos += 12 + chunks.getUint32(offset);
+    }
+  }
+  return null;
+}
+
+export async function prepareImage(file: File, allowGif = true, allowAnimatedImages = true) {
+  const format = await animationFormat(file);
+  if (format === "invalid" || (format && file.size > MAX_IMAGE_BYTES)) return null;
   const image = new Image();
   const url = URL.createObjectURL(file);
   try {
@@ -38,9 +68,10 @@ export async function prepareImage(file: File, allowGif = true) {
     await image.decode();
     const { naturalWidth: width, naturalHeight: height } = image;
     if (!width || !height) return null;
-    if (gif && allowGif) {
-      const data = await dataURL(file.slice(0, file.size, "image/gif"));
-      return { data, width, height, bytes: file.size, format: "gif" };
+    if (format && (format === "gif" ? allowGif : allowAnimatedImages)) {
+      const mime = format === "apng" ? "image/png" : `image/${format}`;
+      const data = await dataURL(file.slice(0, file.size, mime));
+      return { data, width, height, bytes: file.size, format };
     }
     const canvas = document.createElement("canvas");
     const ctx = canvas.getContext("2d");
@@ -55,7 +86,7 @@ export async function prepareImage(file: File, allowGif = true) {
       const png = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
       if (!png) return null;
       if (png.size <= MAX_IMAGE_BYTES) {
-        return { data: await dataURL(png), width, height, bytes: png.size, format: gif ? "preview" : "png" };
+        return { data: await dataURL(png), width, height, bytes: png.size, format: format ? "preview" : "png" };
       }
       scale *= 0.95 * Math.sqrt(MAX_IMAGE_BYTES / png.size);
     }

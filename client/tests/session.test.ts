@@ -70,9 +70,11 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any, clipboa
   const storeState: any = { enhance: "off", decoders: ["h264"] };
   const sandbox: any = { console, performance, clearTimeout, setTimeout, queueMicrotask, ConnectionAttempt, SessionAnnotations, OS: "win",
     initialImageSize,
-    prepareImage: async (_file: File, gif: boolean) => ({
-      width: 16, height: 16, data: gif ? "image/gif" : "image/png", format: gif ? "gif" : "preview",
-    }),
+    prepareImage: async (file: File, gif: boolean, animatedImages: boolean) => {
+      const format = file.name.split(".").pop();
+      const supported = format === "gif" ? gif : animatedImages;
+      return { width: 16, height: 16, data: supported ? "image/" + format : "image/png", format: supported ? format : "preview" };
+    },
     fitSize, stricter, viewMaxShort, renderPlan, media, hitTest, layoutTiles, placeDisplays, RemoteInput, devicePixelRatio: 1,
     codecUsable: () => true, bestCodec: () => "h264",
     store: { get: () => storeState },
@@ -168,6 +170,23 @@ test("仅观看立即禁用远程操作，恢复控制要等被控端确认", ()
   assert.deepEqual(calls.at(-1), ["clipboardSync", 7]);
 });
 
+test("音量只影响当前会话的本地播放，关闭再开启保留音量", () => {
+  const { session, calls } = sessionHarness();
+  const levels: number[] = [];
+  Object.assign(session, {
+    audioEnabled: true, audioOn: true, foreground: true, sid: 7,
+    audio: { enable() {}, disable() {}, setVolume(v: number) { levels.push(v); } },
+  });
+  delete session.syncAudio;
+  for (const value of [-1, 2, 0.37]) session.setAudioVolume(value);
+  assert.deepEqual(levels, [0, 1, 0.37]);
+  assert.deepEqual(calls, []);
+  session.setAudioEnabled(false);
+  session.setAudioEnabled(true);
+  assert.equal(session.audioVolume, 0.37);
+  assert.deepEqual(calls, [["audio", 7, false], ["audio", 7, true]]);
+});
+
 test("切到仅观看保留声音，且仍可静音、重新开启和带声音重连", async () => {
   let opts: any;
   const { session, calls } = sessionHarness(async (_code, _resume, options) => {
@@ -233,7 +252,7 @@ test("批注仅在被控端确认仅观看且批注可用时发送，并携带�
   assert.equal(session.canAnnotate, false);
 });
 
-test("被控端明确支持 GIF 时发送动图，旧版省略能力字段时回退到静态预览", async () => {
+test("分别协商 GIF 和 WebP/APNG 动图，旧版只对不支持的格式回退静态预览", async () => {
   const { session } = sessionHarness();
   Object.assign(session, {
     sid: 7, state: "live", hostPlatform: "windows",
@@ -243,11 +262,18 @@ test("被控端明确支持 GIF 时发送动图，旧版省略能力字段时回
   const sent: string[] = [];
   session.annotations.addImage = async (_display: string, data: string) => { sent.push(data); return true; };
   const file = new File(["GIF89a"], "test.gif", { type: "image/gif" });
+  const webp = new File(["RIFF"], "test.webp");
+  const apng = new File(["PNG"], "test.apng");
+  session.onEvent({ type: "annotationReady", available: true, gif: true, animatedImages: true });
+  assert.equal(await session.addOverlayImage(webp), true);
+  assert.equal(await session.addOverlayImage(apng), true);
   session.onEvent({ type: "annotationReady", available: true, gif: true });
   assert.equal(await session.addOverlayImage(file), true);
+  assert.equal(await session.addOverlayImage(webp), "preview");
+  assert.equal(await session.addOverlayImage(apng), "preview");
   session.onEvent({ type: "annotationReady", available: true });
   assert.equal(await session.addOverlayImage(file), "preview");
-  assert.deepEqual(sent, ["image/gif", "image/png"]);
+  assert.deepEqual(sent, ["image/webp", "image/apng", "image/gif", "image/png", "image/png", "image/png"]);
 });
 
 test("诊断日志保留被控端批注失败与恢复的记录，排除会话凭据和内容", () => {

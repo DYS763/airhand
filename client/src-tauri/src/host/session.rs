@@ -653,6 +653,7 @@ impl Desktop {
             available: status.is_ok(),
             detail: status.err(),
             gif: Some(true),
+            animated_images: Some(true),
         })?;
         Ok(())
     }
@@ -665,6 +666,7 @@ impl Desktop {
                 available: false,
                 detail,
                 gif: Some(true),
+                animated_images: Some(true),
             })?;
         }
         Ok(())

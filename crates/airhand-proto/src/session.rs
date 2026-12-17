@@ -340,6 +340,9 @@ pub enum HostMsg {
         /// 原始 GIF 播放能力。缺省时只发送静态 PNG。
         #[n(2)]
         gif: Option<bool>,
+        /// 支持原始动态 WebP 和 APNG。旧版仅支持静态 PNG 或 GIF。
+        #[n(3)]
+        animated_images: Option<bool>,
     },
     /// Independent permissions granted by the host for this controller.
     #[n(25)]
@@ -487,12 +490,14 @@ fn annotation_status_is_compatible_with_older_peers() {
             available: true,
             detail: None,
             gif: None,
+            animated_images: None,
         }
     ));
     let current = HostMsg::AnnotationReady {
         available: false,
         detail: Some("OpenInputDesktop failed".into()),
         gif: Some(true),
+        animated_images: Some(true),
     };
     let bytes = minicbor::to_vec(current).unwrap();
     assert!(matches!(
@@ -1013,7 +1018,7 @@ pub const ANNOTATION_SCALE: u16 = 10_000;
 pub const DEFAULT_ANNOTATION_COLOR: u32 = 0xffdf40;
 pub const MAX_ANNOTATION_POINTS: usize = 2048;
 pub const MAX_ANNOTATIONS_PER_DISPLAY: usize = 64;
-/// PNG or GIF bytes before Base64 encoding.
+/// PNG, APNG, WebP or GIF bytes before Base64 encoding.
 pub const MAX_ANNOTATION_IMAGE_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_ANNOTATION_BASE64: usize = MAX_ANNOTATION_IMAGE_BYTES.div_ceil(3) * 4;
 
