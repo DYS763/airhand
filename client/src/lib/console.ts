@@ -47,8 +47,6 @@ export interface ViewOutput {
   size(stream: number, w: number, h: number, firstSeq?: number): void;
   /** 光标包（见 media.ts） */
   cursor(pkt: Uint8Array): void;
-  /** 批注取色结果（24 位 RGB），没有可取色的画面时为 null */
-  pixel(request: number, color: number | null): void;
   /** 本机实际解不了这种格式 */
   undecodable(codec: Codec): void;
   /** 解出了画面（之前的解码问题没了） */
@@ -217,7 +215,7 @@ export class ConsoleLink {
     this.worker.postMessage(m, transfer);
   }
 
-  private call<T>(cmd: string, args: object = {}, image = false): Promise<T> {
+  private call<T>(cmd: string, args: object = {}): Promise<T> {
     if (!this.connected) return Promise.reject(LOST);
     if (this.pending.size >= MAX_PENDING) {
       this.post({ t: "close", reason: "too many pending calls" });
@@ -232,7 +230,7 @@ export class ConsoleLink {
         this.post({ t: "close", reason: "command timeout" });
       }, CALL_TIMEOUT_MS);
       this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject, timer });
-      this.post({ t: "send", text: JSON.stringify({ id, cmd, ...args }), imageRequest: image ? id : undefined });
+      this.post({ t: "send", text: JSON.stringify({ id, cmd, ...args }) });
     });
   }
 
@@ -284,9 +282,6 @@ export class ConsoleLink {
         return;
       case "size":
         this.views.get(m.id)?.size(m.stream, m.w, m.h, m.firstSeq);
-        return;
-      case "pixel":
-        this.views.get(m.id)?.pixel(m.request, m.color);
         return;
       case "undecodable":
         this.views.get(m.id)?.undecodable(m.codec);
@@ -539,12 +534,6 @@ export class ConsoleLink {
   /** 对会话的操作。输入这类高频消息不等回复 */
   command(c: Command): Promise<void> {
     switch (c.cmd) {
-      case "annotation":
-        if (c.op.type === "image") {
-          // 连续拖动时只有创建贴图需要等待入队结果。
-          return c.op.data ? this.call<void>(c.cmd, c, true) : this.notify(c);
-        }
-        return this.call<void>(c.cmd, c);
       case "input":
       case "ack":
       // 终端的输入、确认、改大小也很频繁：不等回复（和输入一样按先后到达）
