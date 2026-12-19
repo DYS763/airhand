@@ -717,7 +717,7 @@ class RemoteSession(
             "inputPermissions" -> synchronized(viewingLock) {
                 val mouse = e.optBoolean("mouse", true)
                 val keyboard = e.optBoolean("keyboard", true)
-                updateInputAccess(_inputAccess.value.copy(hostMouse = mouse, hostKeyboard = keyboard))
+                _inputAccess.value = _inputAccess.value.copy(hostMouse = mouse, hostKeyboard = keyboard)
                 val mode = _viewing.value
                 if (mode.hostWatching != (!mouse && !keyboard)) {
                     _viewing.value = mode.copy(
@@ -1171,3 +1171,4 @@ class RemoteSession(
 }
 
 private fun JSONArray?.strings(): List<String> = if (this == null) emptyList() else (0 until length()).map { optString(it) }
+
