@@ -15,6 +15,7 @@ import { tauriBackend } from "./backend/tauri";
 import { webBackend } from "./backend/web";
 import type { MediaView, ViewOutput } from "./console";
 import type { LocalFiles } from "./files";
+import type { Annotation } from "./annotations";
 import type { Lang } from "./i18n";
 import type { ThemePref } from "./theme";
 import type { VisibilityWindow } from "./visibility";
@@ -263,6 +264,9 @@ export interface HostState {
     revision: number;
     failed: boolean;
   } | null;
+  /** Windows：从本机共享声音中排除的应用；null 表示尚不可用。 */
+  audioExclusions: string[] | null;
+  audioExclusionsSupported: boolean;
   /** macOS：不自动睡眠 */
   preventSleep: boolean | null;
   /** macOS：远程控制时暂停隔空投送。problem：打开着却没做成（组件不见了 / 要更新 / 没能暂停） */
@@ -291,6 +295,7 @@ export type HostAction =
   | { cmd: "setUsbKeyboardMouse"; on: boolean }
   | { cmd: "setVirtualDisplayGpu"; gpu: string }
   | { cmd: "setPrivacySettings"; change: PrivacyChange }
+  | { cmd: "changeAudioExclusions"; add: string[]; remove: string | null }
   | { cmd: "setPreventSleep"; on: boolean }
   | { cmd: "setAutostart"; on: boolean }
   | { cmd: "refreshAutostart" }
@@ -582,6 +587,9 @@ export type Annotation =
   | { type: "undo" | "clear" };
 
 export type SessionEvent =
+  | { type: "viewOnly"; enabled: boolean }
+  | { type: "inputPermissions"; mouse: boolean; keyboard: boolean }
+  | { type: "annotationReady"; available: boolean; detail?: string; gif?: boolean; animatedImages?: boolean }
   | {
       type: "hello";
       hostname: string;
@@ -719,6 +727,8 @@ export type Command =
   /** 打开 / 关闭被控端的防窥模式，实际保护范围由对方的 privacy 状态说明 */
   | { cmd: "privacy"; sid: number; on: boolean }
   | { cmd: "extend"; sid: number; on: boolean }
+  | { cmd: "viewOnly"; sid: number; enabled: boolean }
+  | { cmd: "annotation"; sid: number; op: Annotation; bounds: [number, number, number, number] | null }
   /** 把这里复制的文本发给被控端（网页版：浏览器自己读剪贴板） */
   | { cmd: "clipboard"; sid: number; text: string }
   /** 打开 / 关闭剪贴板同步 */

@@ -1222,6 +1222,23 @@ kbd {
   opacity: 0.45;
   cursor: default;
 }
+.dd-item.audio-volume {
+  display: grid;
+  grid-template-columns: auto minmax(90px, 1fr) auto;
+  gap: 10px;
+}
+.dd-item.audio-volume input[type="range"] {
+  min-width: 90px;
+}
+.dd-item.audio-volume:has(:disabled) {
+  opacity: 0.45;
+}
+.dd-item.audio-volume span:last-child {
+  min-width: 3em;
+  text-align: right;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
 .shortcut-modes {
   border: 0;
   margin: 0;
@@ -2550,6 +2567,37 @@ html.os-mac .stage .remote-canvas.metal-ready { opacity: 0; }
   }
 }
 
+/* 全屏（沉浸模式）：标签栏隐藏，工具栏悬浮，鼠标移到屏幕顶端时出现（显示 / 收起见 SessionView 的 useToolbarReveal） */
+.session-view.immersive .toolbar {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  width: min(1100px, calc(100% - 40px));
+  transform: translate(-50%, calc(-100% - 16px));
+  border: 1px solid var(--edge-2);
+  border-radius: 16px;
+  background: var(--pop);
+  -webkit-backdrop-filter: var(--blur);
+  backdrop-filter: var(--blur);
+  box-shadow:
+    var(--shadow),
+    var(--sheen);
+  transition: transform 0.2s ease;
+}
+/* 顶端热区：挡住远程画面，免得点到远端 */
+.hot-edge {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 6px;
+  z-index: 6;
+}
+.session-view.immersive .toolbar.revealed,
+.session-view.immersive:has(.popover, .annotation-pick-hint) .toolbar {
+  transform: translate(-50%, 0);
+}
+
 /* ───────── 弹出窗口（对方的一个显示器放在单独的窗口里，见 lib/popout.ts、components/PopoutView.tsx） ─────────
  * 画面铺满窗口（平时让出顶上的工具栏），工具栏和提示在上面一层（.popout-ui，不挡画面上的鼠标）。
  * 弹出窗口总是深色的（见 popout.ts） */
@@ -2856,6 +2904,9 @@ html.os-mac .stage .remote-canvas.metal-ready { opacity: 0; }
 @media (max-width: 500px) {
   .app-list button { grid-template-columns: auto minmax(0, 1fr) auto; }
   .app-list .small { display: none; }
+}
+.popout.immersive .popout-bar:is(.revealed, :has(.popover, .annotation-pick-hint)) {
+  transform: translate(0, 0);
 }
 
 /* ───────── 画质面板 ─────────

@@ -59,7 +59,7 @@ targets:
     info:
       path: Airhand/Info.plist
       properties:
-        CFBundleDisplayName: Airhand
+        CFBundleDisplayName: Airhand-DYS
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         LSRequiresIPhoneOS: true
@@ -111,7 +111,7 @@ targets:
     info:
       path: Broadcast/Info.plist
       properties:
-        CFBundleDisplayName: Airhand
+        CFBundleDisplayName: Airhand-DYS
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         AirhandServer: "$(AIRHAND_SERVER)"

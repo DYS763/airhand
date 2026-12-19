@@ -1,6 +1,6 @@
 <p align="center"><img src="assets/icon.svg" width="96" alt="Airhand"></p>
 
-<h1 align="center">Airhand</h1>
+<h1 align="center">Airhand-DYS</h1>
 
 <p align="center"><b>High-performance, low-latency remote desktop</b><br>QUIC transport · hardware encoding and decoding · up to 120 fps<br>Windows · macOS · Linux · Android · iOS · browser</p>
 
@@ -8,7 +8,7 @@
 
 ---
 
-Airhand is a **high-performance, low-latency** remote desktop: the screen is encoded on the GPU (AV1 / HEVC / H.264) at up to 120 fps and sent over QUIC; when the network slows down it skips to the latest frame instead of letting lag pile up; and the mouse pointer is drawn locally, so it moves without delay.
+Airhand-DYS is a DYS deeply customized edition of Airhand. Airhand is a **high-performance, low-latency** remote desktop: the screen is encoded on the GPU (AV1 / HEVC / H.264) at up to 120 fps and sent over QUIC; when the network slows down it skips to the latest frame instead of letting lag pile up; and the mouse pointer is drawn locally, so it moves without delay.
 
 The same program is both the **host** (the device being controlled) and the **controller** (the device you control it from). The two sides meet through a **relay server** that you deploy yourself. It's small, and Docker Compose deploys it with one command. Enter the other side's 6-digit **control code** to connect.
 
@@ -193,3 +193,6 @@ How to run the tests, the debugging tools and the project conventions (PR titles
 ## License
 
 [MIT](LICENSE)
+
+
+> Airhand-DYS 是 DYS 深度定制版，与上游 Airhand 项目保持协议和功能兼容，同时包含定制的批注、音频排除与界面品牌。

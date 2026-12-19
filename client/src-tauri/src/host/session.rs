@@ -42,7 +42,7 @@ use super::capture;
 use super::cursor::SharedCursor;
 use super::ending;
 use super::gamepad::{self, Gamepads};
-use super::gate::DesktopGate;
+use super::gate::{DesktopGate, Policies};
 use super::input::InjectorThread;
 use super::mic::{self, MicInput, MicLease, MicSession};
 use super::pipeline::{self, Pipeline};
@@ -278,7 +278,15 @@ pub async fn run(inc: Incoming, gate: Arc<DesktopGate>) -> Result<()> {
                     session_id, senders, slot, identity,
                 )));
             }
-            let mut desktop = Desktop::new(session_id, senders, slot, admitted.key, admitted.mode);
+            let mut desktop = Desktop::new(
+                session_id,
+                senders,
+                slot,
+                admitted.key,
+                admitted.mode,
+                gate.policies(),
+                admitted.key,
+            );
             desktop.identity = Some(identity);
             #[cfg(windows)]
             let desktop = Either::Left(desktop);
@@ -417,6 +425,7 @@ impl Mic {
 
 /// 会话开始之后定时要做的事
 enum Tick {
+    Policy,
     Clipboard,
     /// 声音采集打不开（`Some`）/ 恢复了
     Audio(Option<String>),
@@ -432,6 +441,7 @@ enum Tick {
     MicCheck,
     /// 防窥模式的状态变了
     Privacy,
+    AnnotationAvailability(Option<Result<(), String>>),
     /// 该看看是不是走 Wi-Fi、AWDL 开着了（macOS）
     Awdl,
     /// 这台电脑能不能接手柄变了（插不上、又插上了）
@@ -447,7 +457,14 @@ impl Desktop {
         presence: ending::Slot,
         controller: gamepad::Controller,
         mode: SessionMode,
+        mut policies: watch::Receiver<Policies>,
+        controller_key: airhand_proto::handshake::PublicKey,
     ) -> Self {
+        let policy = policies.borrow_and_update();
+        let input_permissions = policy.input(&controller_key);
+        #[cfg(windows)]
+        let annotations_disabled = policy.annotations_disabled;
+        drop(policy);
         let screens = virtual_display::join(session_id);
         Self {
             session_id,
@@ -518,7 +535,165 @@ impl Desktop {
         }
     }
 
-    /// 告诉控制端防窥模式现在怎么样（和上次说的一样就不说了；这个平台没有防窥模式就不说）
+    async fn apply_policy(&mut self) -> Result<()> {
+        let (input, annotations_disabled) = {
+            let policy = self.policies.borrow_and_update();
+            (
+                policy.input(&self.controller_key),
+                policy.annotations_disabled,
+            )
+        };
+        #[cfg(not(windows))]
+        let _ = annotations_disabled;
+
+        let was_watching = self.watching();
+        let previous = std::mem::replace(&mut self.input_permissions, input);
+        if previous != input {
+            self.update_watching(was_watching).await?;
+            if !self.watching()
+                && ((previous.mouse && !input.mouse) || (previous.keyboard && !input.keyboard))
+            {
+                if let Some(injector) = &mut self.injector {
+                    injector.suspend().await;
+                }
+            }
+            self.out.send(&HostMsg::InputPermissions(input))?;
+            if was_watching && !self.watching() {
+                self.offer_host_mute()?;
+            }
+        }
+
+        #[cfg(windows)]
+        {
+            let changed = self.annotations_disabled != annotations_disabled;
+            self.annotations_disabled = annotations_disabled;
+            if changed || was_watching != self.watching() {
+                self.sync_annotations().await?;
+            }
+        }
+        Ok(())
+    }
+
+    fn watching(&self) -> bool {
+        self.view_only || (!self.input_permissions.mouse && !self.input_permissions.keyboard)
+    }
+
+    async fn update_watching(&mut self, was_watching: bool) -> Result<()> {
+        let watching = self.watching();
+        if was_watching == watching {
+            return Ok(());
+        }
+        if let Some(files) = &self.files {
+            files.set_paused(watching);
+        }
+        if watching {
+            if self.privacy_at_start {
+                self.screens.set_privacy(false);
+                self.privacy_at_start = false;
+            }
+            self.mic.wanted = false;
+            self.mic.lease = None;
+            self.host_mute = None;
+            if let Some(injector) = &mut self.injector {
+                injector.suspend().await;
+            }
+            self.gamepads.handle(&[InputEvent::ReleaseAll]);
+            self.presence.view_only();
+            self.send_privacy()?;
+        } else {
+            if self.extension.is_none() {
+                self.screens.confirm_desktop(&self.presence, false);
+            } else {
+                self.presence.confirmed(self.session_id, false);
+            }
+            if self.injector.is_none() {
+                #[cfg(target_os = "linux")]
+                let injector = match &self.portal {
+                    Some(portal) => portal
+                        .session
+                        .as_ref()
+                        .filter(|session| session.devices != 0)
+                        .map(|session| InjectorThread::wayland(session.clone())),
+                    None => Some(InjectorThread::new()),
+                };
+                #[cfg(not(target_os = "linux"))]
+                let injector = Some(InjectorThread::new());
+                if let Some(injector) = injector {
+                    self.enable_input(injector);
+                }
+            }
+            self.gamepads.confirmed();
+            if self.extension.is_none() {
+                self.send_privacy()?;
+                self.send_extension(self.screens.extension(false))?;
+            }
+            let mic_status = mic::probe(self.session_id).await;
+            self.send_mic(mic_status)?;
+            let gamepad_status = tokio::task::spawn_blocking(gamepad::probe)
+                .await
+                .unwrap_or_else(|_| gamepad::status());
+            self.send_gamepad(gamepad_status)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    async fn sync_annotations(&mut self) -> Result<()> {
+        if !self.watching() {
+            return self.stop_annotations(None);
+        }
+        if self.annotations_disabled {
+            self.annotations = None;
+            return self.send_annotation_status(Err("disabledByHost".into()));
+        }
+        if self.annotations.is_some() {
+            return Ok(());
+        }
+        let status = match Annotations::start().await {
+            Ok(mut annotations) => {
+                let status = annotations.status();
+                self.annotations = Some(annotations);
+                status
+            }
+            Err(err) => {
+                let detail = format!("{err:#}");
+                warn!(%detail, "could not start Windows annotation overlay");
+                Err(detail)
+            }
+        };
+        self.send_annotation_status(status)
+    }
+
+    #[cfg(windows)]
+    fn remote_annotations_disabled(&self) -> bool {
+        self.policies.borrow().annotations_disabled
+    }
+
+    #[cfg(windows)]
+    fn send_annotation_status(&self, status: annotations::Status) -> Result<()> {
+        self.out.send(&HostMsg::AnnotationReady {
+            available: status.is_ok(),
+            detail: status.err(),
+            gif: Some(true),
+            animated_images: Some(true),
+        })?;
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    fn stop_annotations(&mut self, detail: Option<String>) -> Result<()> {
+        if let Some(mut overlay) = self.annotations.take() {
+            let detail = detail.map(|fallback| overlay.status().err().unwrap_or(fallback));
+            self.out.send(&HostMsg::AnnotationReady {
+                available: false,
+                detail,
+                gif: Some(true),
+                animated_images: Some(true),
+            })?;
+        }
+        Ok(())
+    }
+
     fn send_privacy(&mut self) -> Result<()> {
         let Some(p) = self.screens.privacy() else {
             return Ok(());
@@ -818,7 +993,7 @@ impl Desktop {
 
     fn offer_host_mute(&self) -> Result<()> {
         // 仅观看、Wayland 只有屏幕授权时都不能改变本机输出。
-        if self.injector.is_some() && audio::mute::supported() {
+        if !self.watching() && self.injector.is_some() && audio::mute::supported() {
             self.out.send(&HostMsg::HostMute {
                 on: false,
                 failed: false,
@@ -982,9 +1157,13 @@ impl Platform for Desktop {
         // 不熄屏。屏幕已经熄了的话叫醒它（不然没有新画面）。Windows 要防窥的先不叫：隔离会撤屏，屏保盖好后自己叫；
         // macOS 的防窥采集的还是本机的显示器（调黑了，见 virtual_display），睡着的采集不了，照样叫
         self._awake = Some(power::keep_awake());
-        self.privacy_at_start = start.privacy;
+        self.view_only |= cfg!(windows) && start.view_only;
+        if let Some(files) = &self.files {
+            files.set_paused(self.watching());
+        }
+        self.privacy_at_start = start.privacy && self.extension.is_none() && !self.watching();
         self.wake_deferred = cfg!(windows)
-            && !self.view_only
+            && !self.watching()
             && self.extension.is_none()
             && self.screens.defer_wake(start.privacy);
         if !self.wake_deferred {
@@ -1057,7 +1236,17 @@ impl Platform for Desktop {
         if waiting {
             self.sharing = Some(wayland::Sharing::new(start.view, start.audio));
         }
-        if !waiting && !self.view_only {
+        self.out
+            .send(&HostMsg::InputPermissions(self.input_permissions))?;
+
+        #[cfg(windows)]
+        {
+            self.out.send(&HostMsg::ViewOnly {
+                enabled: self.view_only,
+            })?;
+            self.sync_annotations().await?;
+        }
+        if !waiting && !self.watching() {
             self.enable_input(InjectorThread::new());
         }
         if self.displays.is_empty() && !waiting {
@@ -1078,7 +1267,7 @@ impl Platform for Desktop {
         if start.audio && !waiting {
             self.subscribe_audio()?;
         }
-        if self.view_only {
+        if self.watching() {
             return Ok(());
         }
         self.offer_control().await
@@ -1104,7 +1293,7 @@ impl Platform for Desktop {
             sharing.confirmed(self.view_only, controller);
             return;
         }
-        if self.view_only || self.extension.is_some() {
+        if self.watching() || self.extension.is_some() {
             self.presence.confirmed(self.session_id, false);
         } else {
             self.screens
@@ -1126,7 +1315,7 @@ impl Platform for Desktop {
             injector.prepare();
         }
         // 这个控制端的手柄（断线重连的：还插着的那几个）从现在起归这个会话
-        if !self.view_only {
+        if !self.watching() {
             self.gamepads.confirmed();
         }
         if let Some(size) = self.extension {
@@ -1142,6 +1331,9 @@ impl Platform for Desktop {
     }
 
     async fn request(&mut self, req: Request) -> Result<()> {
+        if self.policies.has_changed().unwrap_or(false) {
+            self.apply_policy().await?;
+        }
         #[cfg(target_os = "linux")]
         if !matches!(req, Request::ViewOnly(_))
             && let Some(sharing) = &mut self.sharing
@@ -1155,6 +1347,18 @@ impl Platform for Desktop {
                 Request::ClipboardFiles(offer) => offer.ready(),
                 _ => {}
             }
+            return Ok(());
+        }
+        if self.watching()
+            && matches!(
+                &req,
+                Request::Input(_)
+                    | Request::Clipboard(_)
+                    | Request::ClipboardFiles(_)
+                    | Request::Privacy(_)
+                    | Request::Mic(true)
+            )
+        {
             return Ok(());
         }
         match req {
@@ -1190,6 +1394,10 @@ impl Platform for Desktop {
             // 晚到太久的输入已经换成了"释放所有按键"。交给注入线程就返回：在这里等它注入完的话，
             // 这期间 Pong、画面的确认、本机用户的断开都处理不了（见 input::thread）
             Request::Input(mut events) => {
+                events.retain(|event| self.input_permissions.allows(event));
+                if events.is_empty() {
+                    return Ok(());
+                }
                 // 手柄不经过注入线程（那里可能正慢慢地输入一长段文字），直接交给虚拟手柄；"释放所有按键"两边都要
                 if gamepad::involves_gamepads(&events) {
                     self.gamepads.handle(&events);
@@ -1206,6 +1414,47 @@ impl Platform for Desktop {
                         injector.handle(events, &displays);
                     }
                 }
+            }
+            Request::Annotation { op, bounds } => {
+                #[cfg(windows)]
+                if self.watching()
+                    && !self.remote_annotations_disabled()
+                    && let Some(overlay) = &self.annotations
+                {
+                    let display = if let Some(name) = op.display() {
+                        let Some(display) = self
+                            .view
+                            .iter()
+                            .filter_map(|stream| self.displays.get(stream.display as usize))
+                            .find(|d| d.name == name && Some(annotations::bounds(d)) == bounds)
+                        else {
+                            return Ok(());
+                        };
+                        Some(display.clone())
+                    } else {
+                        None
+                    };
+                    if !overlay.apply(display, op) {
+                        self.stop_annotations(Some(
+                            "could not queue an annotation on Windows".into(),
+                        ))?;
+                    }
+                }
+                #[cfg(not(windows))]
+                let _ = (op, bounds);
+            }
+            Request::ViewOnly(enabled) => {
+                if cfg!(windows) {
+                    let was_watching = self.watching();
+                    self.view_only = enabled;
+                    self.update_watching(was_watching).await?;
+                    self.out.send(&HostMsg::ViewOnly { enabled })?;
+                    if was_watching && !self.watching() {
+                        self.offer_host_mute()?;
+                    }
+                }
+                #[cfg(windows)]
+                self.sync_annotations().await?;
             }
             Request::Settings(s) => {
                 self.settings = s;
@@ -1249,7 +1498,7 @@ impl Platform for Desktop {
                 }
             }
             Request::HostMute(on) => {
-                if self.view_only || self.injector.is_none() || !audio::mute::supported() {
+                if self.watching() || self.injector.is_none() || !audio::mute::supported() {
                     return Ok(());
                 }
                 if !on {
@@ -1329,6 +1578,13 @@ impl Platform for Desktop {
             }
             std::future::pending().await
         };
+        let annotation_availability = async {
+            #[cfg(windows)]
+            if let Some(active) = &mut self.annotations {
+                return active.changed().await;
+            }
+            std::future::pending().await
+        };
         tokio::select! {
             event = sharing => event,
             _ = self.clip_tick.tick(), if self.clip.is_some() => Tick::Clipboard,
@@ -1340,13 +1596,13 @@ impl Platform for Desktop {
             status = mic_changed(&mut self.mic.lease) => Tick::Mic(status),
             state = camera::changed(&mut self.camera) => Tick::Camera(state),
             // 只关心别的会话放开了麦克风：自己打开、放开的时候不在等
-            _ = self.mic.owner.changed(), if !self.view_only && self.mic.waiting() => Tick::MicCheck,
+            _ = self.mic.owner.changed(), if mic_owner_waiting => Tick::MicCheck,
             _ = self.mic.tick.tick(), if self.mic.missing() => Tick::MicCheck,
-            _ = self.privacy_changes.changed(), if self.identity.is_none() && !self.view_only && self.extension.is_none() => Tick::Privacy,
+            _ = self.privacy_changes.changed(), if self.identity.is_none() && privacy_changes_enabled => Tick::Privacy,
             // 虚拟显示器改了显示设置：马上重新列出显示器，不等定时检查
             _ = self.display_changes.changed() => Tick::Displays,
             () = awdl_due(&mut self.awdl_tick) => Tick::Awdl,
-            Ok(()) = self.gamepad_changes.changed(), if !self.view_only => Tick::Gamepad,
+            Ok(()) = self.gamepad_changes.changed(), if gamepad_changes_enabled => Tick::Gamepad,
             _ = self.gamepad_tick.tick(), if self.gamepad_sent.as_ref().is_some_and(gamepad::missing) => {
                 Tick::GamepadCheck
             }
@@ -1380,6 +1636,7 @@ impl Platform for Desktop {
                     self.out.send(&notice(Notice::Wayland))?;
                 }
             },
+            Tick::Policy => self.apply_policy().await?,
             Tick::Clipboard => match self.clip.as_mut().and_then(ClipSync::poll) {
                 // 走大块通道：1 MiB 的剪贴板不挡控制消息。网络慢、前面排满了就丢掉这一次
                 Some(Clip::Text(text)) => {
@@ -1447,6 +1704,32 @@ impl Platform for Desktop {
                     }
                     return Ok(None);
                 }
+                let (now, fill_in) = tokio::task::spawn_blocking(|| {
+                    (
+                        capture::displays(),
+                        virtual_display::virtual_screen().fill_in,
+                    )
+                })
+                .await
+                .unwrap_or_default();
+                // 列不出来（例如切换显示模式的瞬间）时保留原来的列表
+                if !now.is_empty() && now != self.displays {
+                    let next = follow_view(&self.displays, &self.view, &now, fill_in.as_deref());
+                    info!(session_id, ?now, view = ?next, "displays changed");
+                    #[cfg(windows)]
+                    if let Some(overlay) = &self.annotations
+                        && !overlay.reconcile(now.clone())
+                    {
+                        self.stop_annotations(Some(
+                            "could not update annotation display layout".into(),
+                        ))?;
+                    }
+                    self.displays = now;
+                    // 序号没变的那几路接着编：采集线程自己会重新打开（旋转、改分辨率……）
+                    self.apply_view(next).await;
+                    // 只留最新的一个（见 airhand_link::host::queue）
+                    self.out.send(&self.displays_msg())?;
+                }
                 self.refresh_displays().await?;
             }
             Tick::Mic(status) => self.send_mic(status)?,
@@ -1472,6 +1755,23 @@ impl Platform for Desktop {
             // 装好了驱动的话，状态随之变成能接（Tick::Gamepad 再告诉控制端）
             Tick::GamepadCheck => {
                 let _ = tokio::task::spawn_blocking(gamepad::probe).await;
+            }
+            Tick::AnnotationAvailability(status) => {
+                #[cfg(windows)]
+                match status {
+                    Some(status) => self.send_annotation_status(status)?,
+                    None => {
+                        if let Some(mut overlay) = self.annotations.take()
+                            && overlay.status().is_ok()
+                        {
+                            self.send_annotation_status(Err(
+                                "annotation overlay thread stopped".into()
+                            ))?;
+                        }
+                    }
+                }
+                #[cfg(not(windows))]
+                let _ = status;
             }
             // 插上 / 拔掉网线、暂停 / 恢复了 AWDL：提示控制端，或者撤下提示
             Tick::Awdl => {
@@ -1629,6 +1929,8 @@ mod tests {
             ending::Slot::default(),
             [0; 32],
             SessionMode::Desktop,
+            watch::channel(Policies::default()).1,
+            [0; 32],
         );
         desktop.sharing = Some(wayland::Sharing::new(Vec::new(), false));
         for request in [

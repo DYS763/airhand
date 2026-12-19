@@ -329,10 +329,16 @@ class SessionActivity : AirhandActivity(), RemoteView.Host {
      */
     @SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (::view.isInitialized && view.penShortcut(event)) return true
         // 手柄的按键先给手柄（对方能接时）：方向键不要变成键盘的方向键
         if (gamepads?.key(event) == true) return true
         if (::view.isInitialized && session?.phase?.value == RemoteSession.Phase.Live && view.hardwareKey(event)) return true
         return super.dispatchKeyEvent(event)
+    }
+
+    override fun dispatchKeyShortcutEvent(event: KeyEvent): Boolean {
+        if (::view.isInitialized && view.penShortcut(event)) return true
+        return super.dispatchKeyShortcutEvent(event)
     }
 
     /** 手柄的摇杆、扳机（对方能接时）；别的（鼠标、触控板）照常给画面 */

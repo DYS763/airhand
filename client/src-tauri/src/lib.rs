@@ -157,6 +157,44 @@ impl Hosting {
         }
     }
 
+    fn set_input(&self, session_id: u64, setting: host::gate::InputSetting, on: bool) {
+        match self {
+            Hosting::InProcess(h) => h.gate().set_input(session_id, setting, on),
+            #[cfg(windows)]
+            Hosting::Service(link) => link.send(winsvc::ipc::ToAgent::SetInput {
+                session_id,
+                setting,
+                on,
+            }),
+        }
+    }
+
+    #[cfg(windows)]
+    fn set_annotations_disabled(&self, disabled: bool) {
+        match self {
+            Hosting::InProcess(h) => {
+                let gate = h.gate().clone();
+                std::thread::spawn(move || gate.set_annotations_disabled(disabled));
+            }
+            Hosting::Service(link) => {
+                link.send(winsvc::ipc::ToAgent::SetAnnotationsDisabled { disabled })
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    fn change_audio_exclusions(&self, hub: &StatusHub, add: Vec<String>, remove: Option<String>) {
+        match self {
+            Hosting::InProcess(_) => {
+                let hub = hub.clone();
+                std::thread::spawn(move || host::change_audio_exclusions(&hub, add, remove));
+            }
+            Hosting::Service(link) => {
+                link.send(winsvc::ipc::ToAgent::ChangeAudioExclusions { add, remove })
+            }
+        }
+    }
+
     /// 托盘菜单里切换"结束远程后锁屏"（见 `host::ending`）。`hub`：本进程里的被控端用的状态（就是托盘的）
     fn set_lock_on_end(&self, hub: &StatusHub, on: bool) {
         match self {
@@ -524,6 +562,7 @@ fn on_console_destroyed(app: &AppHandle) {
     }
 }
 
+
 // ───────────────────────────── 操作 ─────────────────────────────
 
 /// 主窗口里对本机（被控端）和 Airhand 本身的操作（`app_action` 命令）。托盘菜单里的几项也走这里。
@@ -567,6 +606,11 @@ enum Action {
     #[cfg(any(windows, target_os = "macos"))]
     SetPrivacySettings {
         change: host::virtual_display::settings::Change,
+    },
+    #[cfg(windows)]
+    ChangeAudioExclusions {
+        add: Vec<String>,
+        remove: Option<String>,
     },
     /// macOS：不自动睡眠
     SetPreventSleep {
@@ -684,6 +728,12 @@ fn do_action(app: &AppHandle, action: Action) {
             }
             None => {}
         },
+        #[cfg(windows)]
+        Action::ChangeAudioExclusions { add, remove } => {
+            if let Some(h) = &state.services.lock().unwrap().host {
+                h.change_audio_exclusions(&state.hub, add, remove);
+            }
+        }
         #[cfg(windows)]
         Action::SetVirtualDisplayGpu { gpu } => match &state.services.lock().unwrap().host {
             Some(Hosting::Service(link)) => {
@@ -814,9 +864,84 @@ fn quit(app: &AppHandle) {
 
 /// 托盘菜单（见 [`tray`]）
 pub(crate) fn on_menu(app: &AppHandle, id: &str) {
+    if let Some((kind, sid)) = id
+        .strip_prefix("host_input:")
+        .and_then(|id| id.split_once(':'))
+        && let Ok(sid) = sid.parse()
+    {
+        let state = app.state::<AppState>();
+        let input = state
+            .hub
+            .borrow()
+            .host
+            .controllers
+            .iter()
+            .find(|controller| controller.session_id == sid)
+            .and_then(|controller| controller.input);
+        if let Some(input) = input {
+            use host::gate::InputSetting;
+            let (setting, on) = match kind {
+                "mouse" => (InputSetting::Mouse, !input.mouse),
+                "keyboard" => (InputSetting::Keyboard, !input.keyboard),
+                "view" => (InputSetting::ViewOnly, input.mouse || input.keyboard),
+                _ => return,
+            };
+            if let Some(host) = &state.services.lock().unwrap().host {
+                host.set_input(sid, setting, on);
+            }
+        }
+        state.hub.send_modify(|_| {});
+        return;
+    }
+    #[cfg(windows)]
+    if let Some(index) = id
+        .strip_prefix("audio_exclusion:")
+        .and_then(|id| id.parse::<usize>().ok())
+    {
+        let state = app.state::<AppState>();
+        let entry = state
+            .hub
+            .borrow()
+            .host
+            .audio_exclusions
+            .as_ref()
+            .and_then(|entries| entries.get(index))
+            .cloned();
+        if let Some(entry) = entry
+            && let Some(host) = &state.services.lock().unwrap().host
+        {
+            host.change_audio_exclusions(&state.hub, Vec::new(), Some(entry));
+        }
+        return;
+    }
     match id {
+        #[cfg(windows)]
+        "annotations_disabled" => {
+            let state = app.state::<AppState>();
+            let current = state.hub.borrow().host.annotations_disabled;
+            if let (Some(current), Some(host)) =
+                (current, &state.services.lock().unwrap().host)
+            {
+                host.set_annotations_disabled(!current);
+            }
+            state.hub.send_modify(|_| {});
+        }
+        #[cfg(windows)]
+        "audio_exclusion_add" => {
+            let app = app.clone();
+            std::thread::spawn(move || match host::audio::pick_executables() {
+                Ok(additions) if !additions.is_empty() => {
+                    let state = app.state::<AppState>();
+                    if let Some(host) = &state.services.lock().unwrap().host {
+                        host.change_audio_exclusions(&state.hub, additions, None);
+                    }
+                }
+                Ok(_) => {}
+                Err(error) => warn!("can't pick audio exclusions: {error:#}"),
+            });
+        }
         // 也要启动控制端服务，不能只创建窗口
-        "open" | "attention" => open_console(app),
+        "open" | "attention" | "console" => open_console(app),
         "copy_code" => {
             if let Some(code) = app.state::<AppState>().hub.borrow().host.code {
                 match clipboard::set_text(&format!("{code:06}")) {
@@ -825,14 +950,72 @@ pub(crate) fn on_menu(app: &AppHandle, id: &str) {
                 }
             }
         }
+        "copy_pairing" => {
+            if let Some(code) = app.state::<AppState>().hub.borrow().host.pairing.as_ref() {
+                match clipboard::set_text(code) {
+                    Ok(()) => info!("pairing code copied"),
+                    Err(e) => warn!("copying pairing code failed: {e}"),
+                }
+            }
+        }
         "kick_all" => do_action(app, Action::KickAll),
-        "update_install" => {
+        "new_code" => do_action(app, Action::NewCode),
+        "new_pairing" => do_action(app, Action::NewPairing),
+        "forget_paired" => do_action(app, Action::ForgetPaired),
+        "start_service" => do_action(app, Action::StartService),
+        "lang_zh" => set_lang(app, Lang::Zh),
+        "lang_en" => set_lang(app, Lang::En),
+        "update_install" | "update_check" | "update_page" => {
             if let Some(u) = app.state::<AppState>().updater.get() {
-                u.install();
+                match id {
+                    "update_check" => u.check(),
+                    "update_page" => u.open_page(),
+                    _ => u.install(),
+                }
+            }
+        }
+        "update_stable" => set_update_prefs(app, Some(update::Channel::Stable), None),
+        "update_prerelease" => set_update_prefs(app, Some(update::Channel::Prerelease), None),
+        "update_auto" => {
+            let on = !app.state::<AppState>().hub.borrow().update.auto_check;
+            set_update_prefs(app, None, Some(on));
+        }
+        "autostart" => {
+            let state = app.state::<AppState>();
+            #[cfg(windows)]
+            let on = {
+                let status = state.hub.borrow();
+                status
+                    .user_autostart
+                    .map(|current| !current)
+                    .or_else(|| status.service.map(|service| !service.autostart))
+            };
+            #[cfg(target_os = "macos")]
+            let on = state.hub.borrow().login_item.map(|item| {
+                item != login_item::State::On
+            });
+            #[cfg(not(any(windows, target_os = "macos")))]
+            let on: Option<bool> = None;
+            if let Some(on) = on {
+                do_action(app, Action::SetAutostart { on });
             }
         }
         #[cfg(target_os = "macos")]
         "repair_awdl" => do_action(app, Action::RepairAwdl),
+        #[cfg(target_os = "macos")]
+        "perm_screen" => do_action(
+            app,
+            Action::OpenPermission {
+                pane: PermissionPane::Screen,
+            },
+        ),
+        #[cfg(target_os = "macos")]
+        "perm_input" => do_action(
+            app,
+            Action::OpenPermission {
+                pane: PermissionPane::Input,
+            },
+        ),
         #[cfg(target_os = "macos")]
         "receive_files" => {
             let handle = app.clone();

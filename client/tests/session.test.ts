@@ -15,6 +15,21 @@ import { RemoteInput } from "../src/lib/input.ts";
 import { LocalCursor } from "../src/lib/cursor.ts";
 import { sameDevice } from "../src/lib/devices.ts";
 
+class SessionAnnotations {
+  tool: string | null = null;
+  color = 0xffdf40;
+  pickFailed = false;
+
+  constructor(_send: (...args: any[]) => void, _pickColor: (...args: any[]) => void) {}
+  reset() { this.tool = null; this.pickFailed = false; }
+  setTool(tool: string | null) { this.tool = tool; }
+  undo() {}
+  clear() {}
+  reconcile() {}
+  layout() {}
+  remove() {}
+}
+
 /** 沙箱里建的对象原型不同，按 JSON 比较 */
 const plain = (v: unknown) => JSON.parse(JSON.stringify(v));
 
@@ -316,6 +331,152 @@ test("文字分块保留 emoji 的代理对，每块都能独立编码成 UTF-8"
     assert.ok(Array.from(piece).length <= 512);
     assert.equal(Buffer.from(piece, "utf8").toString("utf8"), piece);
   }
+});
+
+test("仅观看立即禁用远程操作，恢复控制要等被控端确认", () => {
+  const { session, calls } = sessionHarness();
+  Object.assign(session, { sid: 7, state: "live", hostPlatform: "windows", input: { releaseAll() {} } });
+  session.onEvent({ type: "viewOnly", enabled: false });
+  assert.equal(session.viewOnlySupported, true);
+  session.setViewOnly(true);
+  assert.equal(session.viewOnly, true);
+  assert.deepEqual(calls.at(-1), ["viewOnly", 7, true]);
+  session.onEvent({ type: "viewOnly", enabled: true });
+  session.setViewOnly(false);
+  assert.deepEqual(calls.at(-1), ["viewOnly", 7, false]);
+  assert.equal(session.viewOnly, true);
+  session.onEvent({ type: "viewOnly", enabled: false });
+  assert.equal(session.viewOnly, false);
+  assert.deepEqual(calls.at(-1), ["clipboardSync", 7]);
+});
+
+test("音量只影响当前会话的本地播放，关闭再开启保留音量", () => {
+  const { session, calls } = sessionHarness();
+  const levels: number[] = [];
+  Object.assign(session, {
+    audioEnabled: true, audioOn: true, foreground: true, sid: 7,
+    audio: { enable() {}, disable() {}, setVolume(v: number) { levels.push(v); } },
+  });
+  delete session.syncAudio;
+  for (const value of [-1, 2, 0.37]) session.setAudioVolume(value);
+  assert.deepEqual(levels, [0, 1, 0.37]);
+  assert.deepEqual(calls, []);
+  session.setAudioEnabled(false);
+  session.setAudioEnabled(true);
+  assert.equal(session.audioVolume, 0.37);
+  assert.deepEqual(calls, [["audio", 7, false], ["audio", 7, true]]);
+});
+
+test("切到仅观看保留声音，且仍可静音、重新开启和带声音重连", async () => {
+  let opts: any;
+  const { session, calls } = sessionHarness(async (_code, _resume, options) => {
+    opts = options;
+    return granted;
+  });
+  Object.assign(session, {
+    sid: 7, state: "live", hostPlatform: "windows", input: { releaseAll() {}, reset() {} },
+    audioEnabled: true, audioOn: true, foreground: true,
+    audio: { enable() {}, disable() {} },
+  });
+  delete session.syncAudio;
+  const audioCommands = () => calls.filter(c => c[0] === "audio");
+
+  session.onEvent({ type: "viewOnly", enabled: false });
+  session.setViewOnly(true);
+  session.onEvent({ type: "viewOnly", enabled: true });
+  assert.equal(session.audioOn, true);
+  assert.deepEqual(audioCommands(), []);
+
+  session.setAudioEnabled(false);
+  session.setAudioEnabled(true);
+  assert.deepEqual(audioCommands(), [["audio", 7, false], ["audio", 7, true]]);
+
+  await session.start();
+  assert.equal(opts.viewOnly, true);
+  assert.equal(opts.audio, true);
+});
+
+test("批注仅在被控端确认仅观看且批注可用时发送，并携带显示器实际位置", () => {
+  const { session, calls } = sessionHarness();
+  Object.assign(session, {
+    sid: 7, state: "live", hostPlatform: "windows", input: { releaseAll() {} },
+    displays: [{ index: 0, name: "left", x: -1920, y: -120, width: 1920, height: 1080 }],
+  });
+  const op = { kind: "text", display: "left", id: 1, at: [1000, 2000], text: "这里" };
+  const sent = () => calls.filter(c => c[0] === "annotation");
+
+  session.onEvent({ type: "viewOnly", enabled: false });
+  session.setViewOnly(true);
+  session.sendAnnotation(op);
+  session.onEvent({ type: "viewOnly", enabled: true });
+  assert.equal(session.annotationAvailable, null);
+  session.sendAnnotation(op);
+  assert.deepEqual(sent(), []);
+
+  session.onEvent({ type: "annotationReady", available: true });
+  session.sendAnnotation(op);
+  session.sendAnnotation({ ...op, display: "removed" });
+  session.onEvent({ type: "annotationReady", available: false });
+  assert.equal(session.annotationAvailable, false);
+  session.sendAnnotation(op);
+  assert.deepEqual(sent(), [["annotation", 7, op, [-1920, -120, 1920, 1080]]]);
+
+  session.onEvent({ type: "annotationReady", available: true });
+  assert.equal(session.canAnnotate, true);
+  session.setViewOnly(false);
+  session.onEvent({ type: "viewOnly", enabled: false });
+  session.onEvent({ type: "annotationReady", available: false });
+  session.setViewOnly(true);
+  session.onEvent({ type: "viewOnly", enabled: true });
+  assert.equal(session.annotationAvailable, null);
+  assert.equal(session.canAnnotate, false);
+});
+
+test("分别协商 GIF 和 WebP/APNG 动图，旧版只对不支持的格式回退静态预览", async () => {
+  const { session } = sessionHarness();
+  Object.assign(session, {
+    sid: 7, state: "live", hostPlatform: "windows",
+    displays: [{ index: 0, name: "main", x: 0, y: 0, width: 1920, height: 1080 }],
+  });
+  session.onEvent({ type: "viewOnly", enabled: true });
+  const sent: string[] = [];
+  session.annotations.addImage = async (_display: string, data: string) => { sent.push(data); return true; };
+  const file = new File(["GIF89a"], "test.gif", { type: "image/gif" });
+  const webp = new File(["RIFF"], "test.webp");
+  const apng = new File(["PNG"], "test.apng");
+  session.onEvent({ type: "annotationReady", available: true, gif: true, animatedImages: true });
+  assert.equal(await session.addOverlayImage(webp), true);
+  assert.equal(await session.addOverlayImage(apng), true);
+  session.onEvent({ type: "annotationReady", available: true, gif: true });
+  assert.equal(await session.addOverlayImage(file), true);
+  assert.equal(await session.addOverlayImage(webp), "preview");
+  assert.equal(await session.addOverlayImage(apng), "preview");
+  session.onEvent({ type: "annotationReady", available: true });
+  assert.equal(await session.addOverlayImage(file), "preview");
+  assert.deepEqual(sent, ["image/webp", "image/apng", "image/gif", "image/png", "image/png", "image/png"]);
+});
+
+test("诊断日志保留被控端批注失败与恢复的记录，排除会话凭据和内容", () => {
+  const { session } = sessionHarness();
+  Object.assign(session, {
+    sid: 7, state: "live", hostPlatform: "windows", hostVersion: "0.4.2-rc.6",
+    input: { releaseAll() {} }, code: "secret-code", pairing: "secret-pairing",
+    hostName: "secret-host", hostKey: "secret-key",
+  });
+  session.onEvent({ type: "viewOnly", enabled: true });
+  session.onEvent({ type: "annotationReady", available: false, detail: "OpenInputDesktop failed" });
+  assert.equal(session.annotationDetail, "OpenInputDesktop failed");
+  session.onEvent({ type: "annotationReady", available: true });
+  session.sendAnnotation({ type: "text", display: "left", id: 1, at: [0, 0], text: "secret-text" });
+  const log = session.diagnosticLog();
+  assert.doesNotMatch(log, /secret-/);
+  const entries = log.trim().split("\n").map((line: string) => JSON.parse(line));
+  assert.deepEqual(entries.filter(e => e.event === "annotationReady").map(e => [e.available, e.detail]), [
+    [false, "OpenInputDesktop failed"],
+    [true, null],
+  ]);
+  assert.equal(entries.at(-1).hostVersion, "0.4.2-rc.6");
+  assert.equal(entries.at(-1).annotationDetail, null);
 });
 
 test("Closed before connect reply cannot resurrect SID, erase reason or remember a device", async () => {

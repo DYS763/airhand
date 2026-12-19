@@ -1,6 +1,6 @@
 <p align="center"><img src="assets/icon.svg" width="96" alt="Airhand"></p>
 
-<h1 align="center">Airhand</h1>
+<h1 align="center">Airhand-DYS</h1>
 
 <p align="center"><b>高性能、低延迟的远程桌面</b><br>QUIC 传输 · 硬件编解码 · 最高 120 fps<br>Windows · macOS · Linux · Android · iOS · 浏览器</p>
 
@@ -8,7 +8,7 @@
 
 ---
 
-Airhand 是一个**高性能、低延迟**的远程桌面：画面用 GPU 硬件编码（AV1 / HEVC / H.264），最高 120 fps，经 QUIC 传输；网络变慢时直接跳到最新一帧，延迟不会越积越多；鼠标指针在本地绘制，移动感觉不到延迟。
+Airhand-DYS 是基于 Airhand 的 DYS 深度定制版，Airhand 是一个**高性能、低延迟**的远程桌面：画面用 GPU 硬件编码（AV1 / HEVC / H.264），最高 120 fps，经 QUIC 传输；网络变慢时直接跳到最新一帧，延迟不会越积越多；鼠标指针在本地绘制，移动感觉不到延迟。
 
 同一个程序既是**被控端**（被远程控制的设备），也是**控制端**（你用来操作的设备）。两端通过你自己部署的**中转服务器**相连，服务器很小，用 Docker Compose 一条命令就能部署。输入对方的 6 位**控制码**就能连上。
 
@@ -193,3 +193,6 @@ AIRHAND_SERVER=relay.example.com:4433 AIRHAND_SERVER_FP=<指纹> docker compose 
 ## 许可证
 
 [MIT](LICENSE)
+
+
+> Airhand-DYS 是 DYS 深度定制版，与上游 Airhand 项目保持协议和功能兼容，同时包含定制的批注、音频排除与界面品牌。

@@ -163,7 +163,7 @@ pub(super) fn failed(inner: &Inner, fetch: u32, error: FileError) {
     }
 }
 
-pub(super) fn close(inner: &Inner) {
+pub(super) fn clear_transfers(inner: &Inner) {
     let mut r = inner.remote.lock().unwrap();
     r.offers.clear();
     r.cleared = true;

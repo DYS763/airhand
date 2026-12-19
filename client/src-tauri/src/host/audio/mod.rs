@@ -14,6 +14,51 @@ pub(crate) mod pulse;
 pub(crate) mod sck;
 #[cfg(windows)]
 pub(crate) mod wasapi;
+#[cfg(windows)]
+pub(crate) use wasapi::process::{pick_executables, supports_exclusions};
+
+#[cfg(windows)]
+pub(crate) static EXCLUSIONS: LazyLock<std::sync::RwLock<Vec<String>>> =
+    LazyLock::new(|| std::sync::RwLock::new(crate::config::settings().audio_exclusions.clone()));
+
+#[cfg(windows)]
+enum WindowsCapture {
+    System(wasapi::Loopback),
+    Filtered(wasapi::process::Filtered),
+}
+
+#[cfg(windows)]
+impl WindowsCapture {
+    fn open(exclusions: &[String]) -> Result<Self> {
+        if exclusions.is_empty() {
+            Ok(Self::System(wasapi::Loopback::open()?))
+        } else {
+            Ok(Self::Filtered(wasapi::process::Filtered::open(exclusions)?))
+        }
+    }
+
+    fn read(&mut self, pcm: &mut Vec<f32>) -> Result<Option<Instant>> {
+        match self {
+            Self::System(c) => c.read(pcm),
+            Self::Filtered(c) => c.read(pcm),
+        }
+    }
+
+    fn default_changed(&self) -> bool {
+        match self {
+            Self::System(c) => c.default_changed(),
+            Self::Filtered(c) => c.default_changed(),
+        }
+    }
+
+    fn mode_changed(&self) -> bool {
+        match self {
+            Self::System(capture) => capture.mode_changed(),
+            // Filtered capture already uses process loopback, which is independent of endpoint mute.
+            Self::Filtered(_) => false,
+        }
+    }
+}
 
 #[cfg(target_os = "linux")]
 use pulse as backend;
@@ -23,8 +68,10 @@ use sck as backend;
 use wasapi as backend;
 
 /// 测试用：在本机默认输出设备上播放测试音
-#[cfg(all(test, any(windows, target_os = "linux", target_os = "macos")))]
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 pub(crate) use backend::TonePlayer;
+#[cfg(all(test, windows))]
+pub(crate) use wasapi::TonePlayer;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, Weak};
@@ -358,11 +405,9 @@ fn capture_loop(shared: Arc<Shared>) {
         }
     };
     let mut seq = 0u32;
-    let mut emit = |data: &[u8], start: bool, captured: Instant| {
-        seq = seq.wrapping_add(1);
-        broadcast(&shared, seq, data, start, captured);
-    };
-    let mut cap: Option<backend::Loopback> = None;
+    #[cfg(windows)]
+    let mut exclusions = EXCLUSIONS.read().unwrap().clone();
+    let mut cap = None;
     let mut failures = 0u32;
     let mut pcm = Vec::with_capacity(AUDIO_SAMPLE_RATE as usize / 10 * CHANNELS);
     let mut last_data = Instant::now();
@@ -371,15 +416,46 @@ fn capture_loop(shared: Arc<Shared>) {
     info!("audio capture started");
 
     while !shared.stop.load(Ordering::Acquire) {
+        #[cfg(windows)]
+        {
+            let current = EXCLUSIONS.read().unwrap();
+            if exclusions != *current {
+                exclusions = current.clone();
+                cap = None;
+                flushed = true;
+                // 丢掉旧设置下尚未编码的声音。
+                match Packetizer::new() {
+                    Ok(new) => packetizer = new,
+                    Err(e) => {
+                        set_failure(&shared, failure_detail(&e));
+                        return;
+                    }
+                }
+            }
+        }
+        let mut emit = |data: &[u8], start: bool, captured: Instant| {
+            #[cfg(windows)]
+            let current = EXCLUSIONS.read().unwrap();
+            #[cfg(windows)]
+            if exclusions != *current {
+                return;
+            }
+            seq = seq.wrapping_add(1);
+            broadcast(&shared, seq, data, start, captured);
+        };
+        #[cfg(windows)]
+        let open = || WindowsCapture::open(&exclusions);
+        #[cfg(not(windows))]
+        let open = backend::Loopback::open;
         // Windows 上静音时要改用音量调节之前的进程环回。订阅和包序号不变。
         #[cfg(windows)]
-        if cap.as_ref().is_some_and(backend::Loopback::mode_changed) {
+        if cap.as_ref().is_some_and(WindowsCapture::mode_changed) {
             let _ = packetizer.flush(&mut emit);
             cap = None;
         }
         let c = match cap.as_mut() {
             Some(c) => c,
-            None => match backend::Loopback::open() {
+            None => match open() {
                 Ok(c) => {
                     failures = 0;
                     last_check = Instant::now();
@@ -413,6 +489,8 @@ fn capture_loop(shared: Arc<Shared>) {
             Ok(t) => (false, t),
             Err(e) => {
                 info!("audio capture interrupted, reopening: {e:#}");
+                set_failure(&shared, failure_detail(&e));
+                pcm.clear();
                 (true, None)
             }
         };
@@ -433,7 +511,15 @@ fn capture_loop(shared: Arc<Shared>) {
         }
         if lost || (!flushed && last_data.elapsed() > IDLE_FLUSH) {
             flushed = true;
-            if let Err(e) = packetizer.flush(&mut emit) {
+            if lost && cfg!(windows) {
+                match Packetizer::new() {
+                    Ok(new) => packetizer = new,
+                    Err(e) => {
+                        set_failure(&shared, failure_detail(&e));
+                        return;
+                    }
+                }
+            } else if let Err(e) = packetizer.flush(&mut emit) {
                 warn!("Opus encoding failed: {e:#}");
             }
         }

@@ -143,7 +143,7 @@ struct SettingsView: View {
 
                 Section {
                     LabeledContent(L.t("version"), value: L.t("version_value", AppModel.version, Native.protocolVersion))
-                    if let project = URL(string: "https://github.com/sqlpxc/airhand") {
+                    if let project = URL(string: "https://github.com/DYS763/airhand") {
                         Link(destination: project) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("GitHub").foregroundStyle(Theme.text)

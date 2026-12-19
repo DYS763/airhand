@@ -113,6 +113,8 @@ export class RemoteInput {
   private send: (events: InputEvent[]) => void;
   private connected: () => boolean;
   private _interactive = false;
+  mouseEnabled = true;
+  keyboardEnabled = true;
   private queue: InputEvent[] = [];
   private timer: ReturnType<typeof setTimeout> | undefined;
   private scheduled = false;
@@ -309,6 +311,7 @@ export class RemoteInput {
     this.pressed.clear();
     this.swallowed.clear();
     this.buttons = 0;
+    this.queue.length = 0;
     this.enqueue([{ type: "releaseAll" }], true);
     this.settleRemoteCursor();
     this.onReleaseAll?.();
@@ -336,7 +339,7 @@ export class RemoteInput {
    */
   repoint(at?: Point) {
     if (at) this.lastPointer = { clientX: at.clientX, clientY: at.clientY };
-    if (!this._interactive || this.relative || this.gamePaused || !this.lastPointer) return;
+    if (!this._interactive || !this.mouseEnabled || this.relative || this.gamePaused || !this.lastPointer) return;
     this.enqueue([{ type: "mouseMove", ...this.pos(this.lastPointer) }], false);
     if (at) this.cursor.repoint(this.lastPointer);
   }
@@ -445,7 +448,7 @@ export class RemoteInput {
 
   private lock() {
     const c = this.canvas as unknown as Lockable;
-    if (!this._interactive || this.locked || this.lockPending || typeof c.requestPointerLock !== "function") return;
+    if (!this._interactive || !this.mouseEnabled || this.locked || this.lockPending || typeof c.requestPointerLock !== "function") return;
     this.lockPending = true;
     const attempt = (raw: boolean): Promise<void> => {
       let r: Promise<void> | void;
@@ -621,6 +624,10 @@ export class RemoteInput {
     });
     on("pointerdown", e => {
       if (!this._interactive) return;
+      if (!this.mouseEnabled) {
+        if (this.keyboardEnabled) this.focus();
+        return;
+      }
       e.preventDefault(); this.focus();
       // 游戏模式没锁定：这一下只是锁定，从按下到松开都不发给对方（游戏里点一下可能就是开枪、选中东西）
       if (this.gamePaused) {
@@ -643,7 +650,7 @@ export class RemoteInput {
       this.pointer(e, true, false, "down");
     });
     on("pointerup", e => {
-      if (!this._interactive) return;
+      if (!this._interactive || !this.mouseEnabled) return;
       e.preventDefault();
       if (this.captionPress) {
         if (this.captionPress.pointerId !== e.pointerId) return;
@@ -670,7 +677,7 @@ export class RemoteInput {
     on("contextmenu", e => e.preventDefault());
     on("auxclick", e => e.preventDefault());
     on("wheel", e => {
-      if (!this._interactive) return;
+      if (!this._interactive || !this.mouseEnabled) return;
       e.preventDefault();
       if (this.gamePaused) return;
       const unit = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? 360 : 1.2;
@@ -681,7 +688,7 @@ export class RemoteInput {
       const clamp = (n: number) => Math.max(-32000, Math.min(32000, n));
       this.enqueue([{ type: "wheel", dx: clamp(dx), dy: clamp(dy) }], true);
     }, { passive: false });
-    on("paste", e => { if (this._interactive) this.onPaste?.(e); });
+    on("paste", e => { if (this._interactive && this.keyboardEnabled) this.onPaste?.(e); });
     on("keydown", e => {
       // 本地按下的键可能在恢复控制后才松开（例如 Esc 结束标注）。
       if (!this._interactive) {

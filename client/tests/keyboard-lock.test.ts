@@ -218,17 +218,23 @@ test("窗口模式沿用 RemoteInput：组合键按顺序发送，窗口失焦�
   click();
   await settle();
   for (const [type, code] of [["keydown", "MetaLeft"], ["keydown", "KeyR"], ["keyup", "KeyR"], ["keyup", "MetaLeft"],
-    ["keydown", "AltLeft"], ["keydown", "Tab"], ["keyup", "Tab"]]) fire(type, { code });
+    ["keydown", "AltLeft"], ["keydown", "Tab"], ["keyup", "Tab"]]) {
+    fire(type, { code });
+    await settle();
+  }
   win.dispatchEvent(new Event("blur"));
   await settle();
   assert.deepEqual(sent.splice(0), ["MetaLeft+", "KeyR+", "KeyR-", "MetaLeft-", "AltLeft+", "Tab+", "Tab-", "release"]);
   win.dispatchEvent(new Event("focus"));
   await settle();
   fire("keydown", { code: "Escape" });
+  await settle();
   fire("keyup", { code: "Escape" });
+  await settle();
   t.mock.timers.tick(1100);
   assert.equal(page.windowedLocked, true);
   fire("keydown", { code: "Escape" });
+  await settle();
   t.mock.timers.tick(1000);
   await settle();
   assert.equal(page.windowedLocked, false);

@@ -9,6 +9,7 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
+import android.graphics.SurfaceTexture
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -18,9 +19,9 @@ import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.PointerIcon
+import android.view.ScaleGestureDetector
 import android.view.Surface
-import android.view.SurfaceHolder
-import android.view.SurfaceView
+import android.view.TextureView
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.inputmethod.EditorInfo
@@ -31,9 +32,19 @@ import androidx.annotation.RequiresApi
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import app.airhand.android.controller.ANNOTATION_SCALE
+import app.airhand.android.controller.AnnotationDisplay
+import app.airhand.android.controller.AnnotationOp
+import app.airhand.android.controller.AnnotationPoint
+import app.airhand.android.controller.AnnotationScreen
 import app.airhand.android.controller.CursorState
+import app.airhand.android.controller.DEFAULT_PEN_COLOR
 import app.airhand.android.controller.Input
 import app.airhand.android.controller.PadState
+import app.airhand.android.controller.ViewingMode
 import app.airhand.android.data.GameLayout
 import app.airhand.android.data.GameStick
 import app.airhand.android.data.ScaleMode
@@ -44,6 +55,7 @@ import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sign
 
 /**
@@ -60,7 +72,7 @@ import kotlin.math.sign
  *   触摸都交给 [LayoutEditor]，不发给对方。
  */
 @SuppressLint("ViewConstructor")
-class RemoteView(context: Context, private val host: Host) : FrameLayout(context), SurfaceHolder.Callback {
+class RemoteView(context: Context, private val host: Host) : FrameLayout(context), TextureView.SurfaceTextureListener {
 
     interface Host {
         fun onSurface(surface: Surface?)
@@ -78,12 +90,13 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         val keyboard: KeyboardController
     }
 
-    private val surfaceView = SurfaceView(context)
+    private val texture = TextureView(context)
     private val overlay = Overlay(context)
     private val gameLayer = GameLayer(context, this)
 
     private var videoW = 0
     private var videoH = 0
+    private var surface: Surface? = null
     private val content = RectF()
     private val density = resources.displayMetrics.density
     private val viewConfig = ViewConfiguration.get(context)
@@ -205,10 +218,10 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
 
     init {
         setBackgroundColor(Color.BLACK)
-        surfaceView.holder.addCallback(this)
-        surfaceView.pivotX = 0f
-        surfaceView.pivotY = 0f
-        addView(surfaceView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        texture.surfaceTextureListener = this
+        texture.pivotX = 0f
+        texture.pivotY = 0f
+        addView(texture, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         addView(overlay, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         addView(gameLayer, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         isFocusable = true
@@ -223,18 +236,29 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
     private val _videoSurface = MutableStateFlow<Surface?>(null)
     internal val videoSurface = _videoSurface.asStateFlow()
 
-    override fun surfaceCreated(holder: SurfaceHolder) {
-        host.onSurface(holder.surface)
-        _videoSurface.value = holder.surface
+    override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+        frameReady = false
+        surface = Surface(st)
+        host.onSurface(surface)
+        _videoSurface.value = surface
     }
 
-    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
+    override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {}
 
-    override fun surfaceDestroyed(holder: SurfaceHolder) {
+    override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+        frameReady = false
+        finishPenGesture()
         _videoSurface.value = null
         host.onSurface(null)
+        surface?.release()
+        surface = null
+        return true
     }
 
+    override fun onSurfaceTextureUpdated(st: SurfaceTexture) {
+        if (!frameReady && pen.hasMarks) overlay.invalidate()
+        frameReady = true
+    }
     fun setVideoSize(w: Int, h: Int) {
         if (w == videoW && h == videoH) return
         // 放大着、画面只是换了分辨率（放大之后向对方要了更清楚的画面，宽高比没变）：保持放大倍数和位置
@@ -412,12 +436,12 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
 
     private fun apply() {
         if (width == 0 || height == 0) return
-        surfaceView.pivotX = 0f
-        surfaceView.pivotY = 0f
-        surfaceView.scaleX = content.width() / width
-        surfaceView.scaleY = content.height() / height
-        surfaceView.translationX = content.left
-        surfaceView.translationY = content.top
+        texture.pivotX = 0f
+        texture.pivotY = 0f
+        texture.scaleX = content.width() / width
+        texture.scaleY = content.height() / height
+        texture.translationX = content.left
+        texture.translationY = content.top
         overlay.invalidate()
         host.onZoom(zoomed, content.width(), content.height())
     }
@@ -482,7 +506,7 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
             hiddenWhilePressed = held
             overlay.invalidate()
         }
-        val r = interactive && (mouseLock || !cursor.visible || hiddenWhilePressed)
+        val r = interactive && mouseForwarding && (mouseLock || !cursor.visible || hiddenWhilePressed)
         if (gestures.relative != r) {
             gestures.relative = r
             fracX = 0f
@@ -515,7 +539,7 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
     /** 相对移动时抓住外接鼠标：系统指针隐藏，鼠标事件都交给 [onCapturedPointerEvent]（原始移动量） */
     private fun updateCapture() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        val want = gestures.relative && mouseSeen && hasWindowFocus() && editor == null
+        val want = interactive && mouseForwarding && gestures.relative && mouseSeen && hasWindowFocus() && editor == null
         if (want && !hasPointerCapture()) {
             requestPointerCapture()
         } else if (!want && hasPointerCapture()) {
@@ -528,7 +552,7 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
      * 直通（控制手机）不画光标，系统指针照常显示；抓住鼠标时系统自己会隐藏
      */
     override fun onResolvePointerIcon(event: MotionEvent, pointerIndex: Int): PointerIcon? {
-        if (interactive && showCursor && editor == null && content.contains(event.getX(pointerIndex), event.getY(pointerIndex))) {
+        if (interactive && mouseForwarding && showCursor && editor == null && content.contains(event.getX(pointerIndex), event.getY(pointerIndex))) {
             return PointerIcon.getSystemIcon(context, PointerIcon.TYPE_NULL)
         }
         return super.onResolvePointerIcon(event, pointerIndex)
@@ -568,6 +592,8 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         }
 
         override fun onDraw(canvas: Canvas) {
+            drawPenMarks(canvas)
+            if (!interactive) return
             val now = SystemClock.uptimeMillis()
             // 点按反馈：一个淡出的圆
             val it = ripples.iterator()
@@ -627,6 +653,7 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
+        if (observeOnly) return observationTouch(e)
         if (!interactive) return false
         if (touchpadScroll(e)) return true
         val fromMouse = e.isFromSource(InputDevice.SOURCE_MOUSE)
@@ -637,11 +664,224 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
             edit(it, e)
             return true
         }
+        if (!mouseForwarding && (fromMouse || game.layout == null)) return false
         if (fromMouse) return mouse(e)
         val wasPressing = gestures.pressing
         if (game.layout != null) split(e) else touch(e)
         if (gestures.pressing != wasPressing) updateRelative()
         return true
+    }
+
+    internal enum class PenTool { OFF, DRAW, PICK }
+
+    internal data class PenUi(
+        val tool: PenTool = PenTool.OFF,
+        val color: Int = DEFAULT_PEN_COLOR,
+        val ready: Boolean = false,
+        val canUndo: Boolean = false,
+        val canClear: Boolean = false,
+        val pickFailed: Boolean = false,
+    )
+
+    internal var penUi by mutableStateOf(PenUi())
+        private set
+    internal var sendAnnotation: ((Long, AnnotationDisplay, AnnotationOp) -> Boolean)? = null
+    private val pen = SessionPen(
+        send = { revision, display, op -> sendAnnotation?.invoke(revision, display, op) == true },
+        changed = ::updatePen,
+    )
+    private var observeOnly = false
+    private var penTarget: AnnotationDisplay? = null
+    private var penRevision = -1L
+    private var annotationScreen = AnnotationScreen()
+    private var frameReady = false
+    private var penPointer = -1
+    private var penFlush: Any? = null
+    private var undoKeyDown = false
+    private val penPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val penPath = Path()
+
+    private fun updatePen() {
+        penUi = penUi.copy(ready = pen.ready, canUndo = pen.marks.isNotEmpty(), canClear = pen.hasMarks)
+        overlay.invalidate()
+    }
+
+    internal fun configureViewing(mode: ViewingMode, screen: AnnotationScreen, live: Boolean): Boolean {
+        observeOnly = mode.inputBlocked || mode.hostWatching
+        interactive = !observeOnly
+        val displayChanged = annotationScreen.current != screen.current || annotationScreen.switching != screen.switching
+        annotationScreen = screen
+        if (displayChanged) frameReady = false
+        val target = screen.current.takeIf { live && mode.canAnnotate && !screen.switching }
+        val targetChanged = penRevision != mode.revision || penTarget != target
+        if (targetChanged) {
+            timers.cancel(penFlush)
+            penFlush = null
+            penPointer = -1
+            penRevision = mode.revision
+            penTarget = target
+        }
+        pen.configure(mode.revision, screen.displays, target)
+        if (targetChanged && (!mode.canAnnotate || penUi.tool == PenTool.PICK)) setPenTool(PenTool.OFF)
+        return target != null && !frameReady && (targetChanged || displayChanged)
+    }
+
+    internal fun setPenTool(tool: PenTool) {
+        if (tool != PenTool.OFF && !pen.ready) return
+        finishPenGesture()
+        penUi = penUi.copy(tool = tool, pickFailed = false)
+    }
+
+    internal fun setPenColor(color: Int) {
+        pen.color = color
+        penUi = penUi.copy(color = color)
+    }
+
+    internal fun undoPen() {
+        finishPenGesture()
+        pen.undo()
+    }
+
+    internal fun clearPen() {
+        finishPenGesture()
+        pen.clear()
+    }
+
+    internal fun penShortcut(event: KeyEvent): Boolean {
+        if (event.keyCode != KeyEvent.KEYCODE_Z) return false
+        if (event.action == KeyEvent.ACTION_UP && undoKeyDown) {
+            undoKeyDown = false
+            return true
+        }
+        if (event.action != KeyEvent.ACTION_DOWN || !hasWindowFocus() ||
+            !pen.ready || !event.hasModifiers(KeyEvent.META_CTRL_ON)
+        ) return false
+        undoKeyDown = true
+        if (event.repeatCount == 0) undoPen()
+        return true
+    }
+
+    private fun finishPenGesture() {
+        timers.cancel(penFlush)
+        penFlush = null
+        penPointer = -1
+        pen.finish()
+    }
+
+    private var zoomFocusX = 0f
+    private var zoomFocusY = 0f
+    private val observationScale = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+        override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
+            zoomFocusX = detector.focusX
+            zoomFocusY = detector.focusY
+            return true
+        }
+
+        override fun onScale(detector: ScaleGestureDetector): Boolean {
+            zoomBy(detector.scaleFactor, zoomFocusX, zoomFocusY)
+            panBy(detector.focusX - zoomFocusX, detector.focusY - zoomFocusY)
+            zoomFocusX = detector.focusX
+            zoomFocusY = detector.focusY
+            return true
+        }
+    }).apply { isQuickScaleEnabled = false }
+
+    private fun observationTouch(event: MotionEvent): Boolean {
+        if (penUi.tool == PenTool.OFF) {
+            observationScale.onTouchEvent(event)
+            return true
+        }
+        val index = event.actionIndex
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                if (event.isFromSource(InputDevice.SOURCE_MOUSE) &&
+                    event.buttonState and MotionEvent.BUTTON_PRIMARY == 0) return true
+                if (!content.contains(event.x, event.y)) return true
+                if (penUi.tool == PenTool.PICK) {
+                    val rgb = colorAt(event.x, event.y)
+                    if (rgb != null) {
+                        setPenColor(rgb)
+                        setPenTool(PenTool.DRAW)
+                    } else {
+                        penUi = penUi.copy(pickFailed = true)
+                    }
+                } else if (frameReady && pen.start(penPoint(event.x, event.y))) {
+                    penPointer = event.getPointerId(index)
+                }
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val pointerIndex = event.findPointerIndex(penPointer)
+                if (pointerIndex >= 0) {
+                    for (i in 0 until event.historySize) {
+                        pen.add(penPoint(event.getHistoricalX(pointerIndex, i), event.getHistoricalY(pointerIndex, i)))
+                    }
+                    pen.add(penPoint(event.getX(pointerIndex), event.getY(pointerIndex)))
+                    if (penFlush == null) penFlush = timers.after(40) {
+                        penFlush = null
+                        pen.flush()
+                    }
+                }
+            }
+            MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_UP -> if (event.getPointerId(index) == penPointer) {
+                pen.add(penPoint(event.getX(index), event.getY(index)))
+                finishPenGesture()
+            }
+            MotionEvent.ACTION_CANCEL -> finishPenGesture()
+        }
+        return true
+    }
+
+    private fun penPoint(x: Float, y: Float) = AnnotationPoint(
+        (((x - content.left) / content.width()).coerceIn(0f, 1f) * ANNOTATION_SCALE).roundToInt(),
+        (((y - content.top) / content.height()).coerceIn(0f, 1f) * ANNOTATION_SCALE).roundToInt(),
+    )
+
+    private fun colorAt(x: Float, y: Float): Int? {
+        if (!frameReady) return null
+        // TextureView 读回的是未经过 setTransform 的视频层，把触点按当前画面的位置和缩放映射回去。
+        val bitmap = runCatching { texture.getBitmap(min(videoW, texture.width), min(videoH, texture.height)) }
+            .getOrNull() ?: return null
+        return try {
+            val column = (((x - content.left) / content.width()) * bitmap.width).toInt().coerceIn(0, bitmap.width - 1)
+            val row = (((y - content.top) / content.height()) * bitmap.height).toInt().coerceIn(0, bitmap.height - 1)
+            val pixel = bitmap.getPixel(column, row)
+            if (Color.alpha(pixel) == 0) null else pixel and 0xffffff
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    private fun drawPenMarks(canvas: Canvas) {
+        if (!frameReady || pen.marks.isEmpty() || content.isEmpty) return
+        val scaleX = content.width() / ANNOTATION_SCALE
+        val scaleY = content.height() / ANNOTATION_SCALE
+        val lineWidth = (min(content.width(), content.height()) * 0.005f).coerceIn(2f * density, 6f * density)
+        canvas.save()
+        canvas.clipRect(content)
+        canvas.translate(content.left, content.top)
+        for (mark in pen.marks) {
+            val first = mark.points.first()
+            val x = first.x * scaleX
+            val y = first.y * scaleY
+            penPath.rewind()
+            penPath.moveTo(x, y)
+            for (i in 1 until mark.points.size) {
+                val point = mark.points[i]
+                penPath.lineTo(point.x * scaleX, point.y * scaleY)
+            }
+            fun draw(color: Int, strokeWidth: Float) {
+                penPaint.color = color
+                penPaint.strokeWidth = strokeWidth
+                if (mark.points.size == 1) canvas.drawPoint(x, y, penPaint) else canvas.drawPath(penPath, penPaint)
+            }
+            draw(0xff151515.toInt(), lineWidth + 2f * density)
+            draw(mark.color or 0xff000000.toInt(), lineWidth)
+        }
+        canvas.restore()
     }
 
     private fun touch(e: MotionEvent) {
@@ -911,6 +1151,7 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
 
     /** 弹出软键盘。菜单（另一个窗口）刚关上时窗口还没拿回焦点，等拿到焦点再弹 */
     fun showKeyboard() {
+        if (!interactive) return
         keyboardWanted = true
         requestFocus()
         if (hasWindowFocus()) doShowKeyboard() else showPending = true
@@ -936,14 +1177,17 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         // 菜单、通知栏、切到后台：游戏按键按着的都松开（手指的抬起不一定会送到这里），切换着的也松开，
         // 不然角色会一直走下去；外接键盘按着的键也一样
         if (!hasWindowFocus) {
+            finishPenGesture()
             smooth.cancel()
             game.releaseAll()
             host.keyboard.releaseKeys()
             imeBypass.clear()
+            undoKeyDown = false
         }
     }
 
     override fun onDetachedFromWindow() {
+        finishPenGesture()
         smooth.cancel()
         gestures.cancel()
         super.onDetachedFromWindow()
@@ -961,7 +1205,7 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
      * 返回、音量键等留给本机；电视上、编辑游戏按键时不发。返回是否发了
      */
     fun hardwareKey(e: KeyEvent): Boolean {
-        if (!interactive || editor != null || !hasWindowFocus() || e.keyCode in LOCAL_KEYS) return false
+        if (!interactive || !keyboardForwarding || editor != null || !hasWindowFocus() || e.keyCode in LOCAL_KEYS) return false
         if (e.device?.isVirtual != false) return false
         return host.keyboard.key(e)
     }

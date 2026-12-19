@@ -526,6 +526,44 @@ function HostPage({ host }: { host: HostState }) {
   );
 }
 
+function AudioExclusions({ host }: { host: HostState }) {
+  const t = useT();
+  const picker = useRef<HTMLInputElement>(null);
+  const running = host.runtime === "running";
+  return (
+    <Group title={t("audioExclusions.title")} foot={t("audioExclusions.hint")}>
+      <Row
+        title={t("audioExclusions.apps")}
+        desc={!host.audioExclusionsSupported ? t("audioExclusions.unsupported") : undefined}
+      >
+        <input
+          ref={picker} type="file" accept=".exe" multiple hidden
+          onChange={(e) => {
+            const add = Array.from(e.currentTarget.files ?? [], (file) => file.name);
+            e.currentTarget.value = "";
+            if (add.length > 0) hostAction({ cmd: "changeAudioExclusions", add, remove: null });
+          }}
+        />
+        <button className="ghost-btn small" disabled={!running || !host.audioExclusionsSupported}
+          onClick={() => picker.current?.click()}>
+          {t("audioExclusions.add")}
+        </button>
+      </Row>
+      {host.audioExclusions?.length === 0 && <Row title={t("audioExclusions.empty")} />}
+      {host.audioExclusions?.map((name) => (
+        <Row key={name} title={<span className="path">{name}</span>}>
+          <button className="danger-ghost small" disabled={!running}
+            aria-label={t("audioExclusions.removeApp", { name })}
+            onClick={() => hostAction({ cmd: "changeAudioExclusions", add: [], remove: name })}>
+            <IconTrash size={14} />
+            {t("audioExclusions.remove")}
+          </button>
+        </Row>
+      ))}
+    </Group>
+  );
+}
+
 /** WebView 在当前用户下解码、缩小并去掉元数据。只把 RGBA8 PNG 交给被控端，不传路径。 */
 async function privacyImage(file: File): Promise<string> {
   const png = await localImage(file, "image/png");
@@ -1190,7 +1228,7 @@ function UpdateButton({ u }: { u: UpdateStatus }) {
 
 // ───────────────────────── 关于 ─────────────────────────
 
-const PROJECT_URL = "https://github.com/sqlpxc/airhand";
+const PROJECT_URL = "https://github.com/DYS763/airhand";
 
 function AboutPage() {
   const t = useT();
@@ -1203,7 +1241,7 @@ function AboutPage() {
       <div className="about-head">
         <Logo size={52} />
         <div>
-          <div className="about-name">Airhand</div>
+          <div className="about-name">Airhand-DYS</div>
           <div className="row-desc">{t("about.tagline")}</div>
           <div className="row-desc">{t(web ? "about.web" : "about.desktop", { version: app?.version ?? "—" })}</div>
         </div>

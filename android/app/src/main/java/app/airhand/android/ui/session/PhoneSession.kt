@@ -1,6 +1,7 @@
 package app.airhand.android.ui.session
 
 import android.view.HapticFeedbackConstants
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -238,6 +239,19 @@ fun PhoneSession(
     var editor by remember { mutableStateOf<LayoutEditor?>(null) }
     LaunchedEffect(editor) { view.editor = editor }
     DisposableEffect(Unit) { onDispose { view.editor = null } }
+    DisposableEffect(session, view) {
+        view.sendAnnotation = session::sendAnnotation
+        onDispose { view.sendAnnotation = null }
+    }
+    LaunchedEffect(viewing, annotationScreen, live) {
+        if (view.configureViewing(viewing, annotationScreen, live)) session.refreshViewingFrame()
+    }
+    LaunchedEffect(observing, inputAccess) {
+        view.mouseForwarding = inputAccess.effectiveMouse
+        view.keyboardForwarding = inputAccess.effectiveKeyboard
+        if (observing || !inputAccess.effectiveKeyboard) keyboardOpen.value = false
+        if (observing) editor = null
+    }
 
     val displays by session.displays.collectAsState()
     val currentDisplay by session.currentDisplay.collectAsState()
@@ -273,12 +287,12 @@ fun PhoneSession(
 
     // 键盘：按钮 / 三指点击打开；用系统的返回收起时同步状态。
     // 控制电脑时特殊键那一排上有“快捷键”：把系统键盘换成快捷键面板，再点换回来
-    val imeVisible = WindowInsets.isImeVisible
+    val imeVisible = !observing && inputAccess.effectiveKeyboard && WindowInsets.isImeVisible
     var imeWasVisible by remember { mutableStateOf(false) }
     val hasShortcuts = ShortcutDefaults.supports(os)
     val shortcutPanel = hasShortcuts && keyboardOpen.value && shortcutsOpen
-    LaunchedEffect(keyboardOpen.value, shortcutPanel) {
-        if (keyboardOpen.value && !shortcutPanel) view.showKeyboard() else view.hideKeyboard()
+    LaunchedEffect(keyboardOpen.value, shortcutPanel, inputAccess.effectiveKeyboard) {
+        if (keyboardOpen.value && inputAccess.effectiveKeyboard && !shortcutPanel) view.showKeyboard() else view.hideKeyboard()
     }
     LaunchedEffect(imeVisible) {
         // 换成快捷键面板时系统键盘是我们收起来的，不算关键盘
@@ -306,7 +320,9 @@ fun PhoneSession(
     // 特殊键下面是系统键盘；快捷键面板时它们在最下面
     val barBottom = if (shortcutPanel) 0.dp else imeBottom
     val navActions = listOf(SystemAction.BACK, SystemAction.HOME, SystemAction.RECENTS).filter { it in actions }
-    val navBar = if (navActions.isNotEmpty() && settings.navKeys && !inputBar) 48.dp else 0.dp
+    val navBar = if (!observing && navActions.isNotEmpty() && settings.navKeys && !inputBar) 48.dp else 0.dp
+    val showPenBar = live && viewing.canAnnotate
+    val penBarSpace = if (showPenBar) 60.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() else 0.dp
     // 画面不跟着键盘缩小：键盘和特殊键挡着多高告诉 RemoteView，它把画面（放不下时是光标所在的地方）挪到键盘上面
     val density = LocalDensity.current
     val imeInsetPx = if (inputBar) with(density) { (barBottom + keysBar).toPx() } else 0f
@@ -317,20 +333,26 @@ fun PhoneSession(
             factory = { view },
             modifier = Modifier
                 .fillMaxSize()
-                .padding(bottom = navBar),
+                .padding(bottom = navBar + penBarSpace),
         )
 
         val covered = SessionStatus(session, big = false, onExit = onExit)
         LaunchedEffect(covered) { if (covered) menu = false }
 
         // 游戏按键：连上了、没盖住、没开键盘（键盘会挡住）、没在编辑时才显示；收起、换方案都先松开按着的键
-        val live = phase == RemoteSession.Phase.Live && video != null
-        val showGame = gameOn && live && !covered && !inputBar && editor == null
+        val showGame = !observing && gameOn && live && !covered && !inputBar && editor == null
         val showGameTips = showGame && GAME_TIPS !in settings.tipsSeen
         LaunchedEffect(showGame, gameLayout) { view.setGame(if (showGame) gameLayout else null) }
         // 画面上的手柄：只是收起时放回原位、不拔掉（游戏不会以为手柄断开了）；关掉游戏按键、换成没有手柄的方案时拔掉
         val padLayout = gameOn && gameLayout?.usesPad == true
         LaunchedEffect(padLayout) { if (!padLayout) view.screenPadGone() }
+
+        if (showPenBar && !covered) {
+            PenToolbar(
+                view,
+                Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.safeDrawing).padding(bottom = 6.dp),
+            )
+        }
 
         // 被控端的提示（采集失败、不能操作……）和本机的问题
         val messages = notices.entries.filter { it.key !in dismissed }.mapNotNull {
@@ -356,6 +378,8 @@ fun PhoneSession(
                         PRIVACY_NOTICE to ctx.getString(if (os == OsKind.MAC) R.string.privacy_unavailable_mac else R.string.privacy_unavailable)
                     else -> null
                 },
+                ("annotation" to ctx.getString(if (viewing.annotationsDisabledByHost) R.string.pen_disabled_by_host else R.string.pen_unavailable))
+                    .takeIf { live && viewing.annotationMode && viewing.pending == null && viewing.annotationReady == false },
             ).filter { it.first !in dismissed }
         if (editor == null) {
             Column(
@@ -604,6 +628,7 @@ private fun QuickControls(
     mode: UiMode,
     onMode: (UiMode) -> Unit,
     onFit: (() -> Unit)?,
+    onViewing: (Boolean) -> Unit,
     onRotate: () -> Unit,
     onKeyboard: () -> Unit,
     onDisconnect: () -> Unit,
@@ -1037,12 +1062,37 @@ private fun Displays(session: RemoteSession, onDone: () -> Unit) {
 @Composable
 private fun VideoCategoryPage(
     session: RemoteSession,
+    view: RemoteView,
+    os: OsKind,
     settings: Settings,
     onUpdate: ((Settings) -> Settings) -> Unit,
+    onClose: () -> Unit,
 ) {
+    val displays by session.displays.collectAsState()
+    val privacy by session.privacyState.collectAsState()
+    val viewing by session.viewing.collectAsState()
     val q by session.quality.collectAsState()
     val hello by session.hello.collectAsState()
     val encoder by session.encoder.collectAsState()
+
+    ToggleRow(
+        title = stringResource(R.string.show_stats),
+        desc = stringResource(R.string.show_stats_desc),
+        checked = settings.showStats,
+    ) { v -> onUpdate { it.copy(showStats = v) } }
+    ToggleRow(
+        title = stringResource(R.string.auto_rotate),
+        desc = stringResource(R.string.auto_rotate_desc),
+        checked = settings.autoRotate,
+    ) { v -> onUpdate { it.copy(autoRotate = v) } }
+    if (view.zoomed) {
+        MenuRow(stringResource(R.string.menu_fit), stringResource(R.string.menu_fit_desc)) {
+            view.fit()
+            onClose()
+        }
+    }
+
+    MenuSection(stringResource(R.string.menu_quality))
     QualityControls(
         q = q,
         preferred = Codec.fromWire(settings.codec),
@@ -1059,6 +1109,22 @@ private fun VideoCategoryPage(
             modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
         )
     }
+
+    if (displays.size > 1 && session.extension == null) {
+        MenuSection(stringResource(R.string.menu_displays))
+        Displays(session, onDone = onClose)
+    }
+
+    if (privacy != null && !viewing.inputBlocked && !viewing.hostWatching) {
+        MenuSection(stringResource(R.string.privacy_toggle))
+        Privacy(session, os)
+    }
+}
+
+@Composable
+private fun AudioCategoryPage(session: RemoteSession) {
+    val audioOn by session.audioOn.collectAsState()
+    val avSyncOn by session.avSyncOn.collectAsState()
     ToggleRow(
         title = stringResource(R.string.show_stats),
         desc = stringResource(R.string.show_stats_desc),
@@ -1080,6 +1146,13 @@ private fun MouseTouchCategoryPage(
     settings: Settings,
     onUpdate: ((Settings) -> Settings) -> Unit,
 ) {
+    val access by session.inputAccess.collectAsState()
+    ToggleRow(
+        title = stringResource(R.string.forward_mouse),
+        desc = stringResource(if (access.hostMouse) R.string.forward_mouse_desc else R.string.input_denied_by_host),
+        checked = access.mouse,
+    ) { session.setInputForwarding(mouse = true, on = it) }
+
     val mouseLock by session.mouseLock.collectAsState()
     val lockable = os != OsKind.ANDROID && os != OsKind.IOS
 
@@ -1088,6 +1161,7 @@ private fun MouseTouchCategoryPage(
             title = stringResource(if (mouseLock) R.string.menu_mouse_lock_on else R.string.menu_mouse_lock_off),
             desc = stringResource(R.string.menu_mouse_lock_desc),
             checked = mouseLock,
+            enabled = access.effectiveMouse,
         ) { v -> session.mouseLock.value = v }
     }
     ToggleRow(
@@ -1161,6 +1235,13 @@ private fun KeyboardCategoryPage(
     onSendCombo: (List<String>) -> Unit,
     onSendAction: (SystemAction) -> Unit,
 ) {
+    val access by session.inputAccess.collectAsState()
+    ToggleRow(
+        title = stringResource(R.string.forward_keyboard),
+        desc = stringResource(if (access.hostKeyboard) R.string.forward_keyboard_desc else R.string.input_denied_by_host),
+        checked = access.keyboard,
+    ) { session.setInputForwarding(mouse = false, on = it) }
+
     ToggleRow(
         title = stringResource(R.string.double_tap_keyboard),
         desc = stringResource(R.string.double_tap_keyboard_desc),

@@ -121,6 +121,19 @@ pub enum ToAgent {
         on: bool,
     },
     /// 主窗口的设置里的"结束远程后锁屏"（见 `crate::host::ending`）：写进 config.toml，马上生效
+    /// 托盘菜单里的"结束远程后锁屏"（见 `crate::host::ending`）：写进 config.toml，马上生效
+    SetInput {
+        session_id: u64,
+        setting: crate::host::gate::InputSetting,
+        on: bool,
+    },
+    SetAnnotationsDisabled {
+        disabled: bool,
+    },
+    ChangeAudioExclusions {
+        add: Vec<String>,
+        remove: Option<String>,
+    },
     SetLockOnEnd {
         on: bool,
     },

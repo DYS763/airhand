@@ -83,7 +83,7 @@ import app.airhand.android.ui.theme.Brand
 import app.airhand.android.ui.theme.Mono
 import kotlin.math.roundToInt
 
-internal const val PROJECT_URL = "https://github.com/sqlpxc/airhand"
+internal const val PROJECT_URL = "https://github.com/DYS763/airhand"
 
 internal fun openProjectPage(context: Context) {
     runCatching {

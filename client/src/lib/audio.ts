@@ -40,6 +40,8 @@ export class AudioOutput {
   private enabled = false;
   private gen = 0;
   private node: AudioWorkletNode | null = null;
+  private gain: GainNode | null = null;
+  private volume = 1;
   private ctx: AudioContext | null = null;
   /** 把解码那边（Worker）接到音频线程的端口上；null = 停止播放 */
   private readonly attach: (port: MessagePort | null) => void;
@@ -73,8 +75,11 @@ export class AudioOutput {
     node.port.onmessage = (e: MessageEvent<WorkletMessage>) => {
       if (gen === this.gen) this.onWorklet(e.data);
     };
-    node.connect(ctx.destination);
+    const gain = ctx.createGain();
+    gain.gain.value = this.volume;
+    node.connect(gain).connect(ctx.destination);
     this.node = node;
+    this.gain = gain;
     this.ctx = ctx;
     const pipe = new MessageChannel();
     this.post({ type: "port", port: pipe.port2 }, [pipe.port2]);
@@ -89,9 +94,16 @@ export class AudioOutput {
       this.attach(null);
       this.post({ type: "close" });
       this.node.disconnect();
+      this.gain?.disconnect();
       this.node = null;
+      this.gain = null;
     }
     this.stats = null;
+  }
+
+  setVolume(value: number) {
+    this.volume = value;
+    if (this.gain && this.ctx) this.gain.gain.setTargetAtTime(value, this.ctx.currentTime, 0.005);
   }
 
   private onWorklet(m: WorkletMessage) {
