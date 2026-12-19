@@ -13,11 +13,10 @@ import { watchLocalScreen } from "../lib/local-screen";
 import { ORIENTATIONS } from "../lib/connection-form";
 import { api, MOUSE_MODES, type MouseMode, type Platform } from "../lib/api";
 import { type MsgKey, t, useT } from "../lib/i18n";
-import { LocalFiles, saveBlob } from "../lib/files";
+import { LocalFiles } from "../lib/files";
 import { gamepads } from "../lib/gamepad";
 import { OS } from "../lib/platform";
 import { errorText, gamepadHint, noticeText, sessionStateText } from "../lib/messages";
-import { OS } from "../lib/platform";
 import { CODEC_LABEL } from "../lib/presets";
 import { SCROLL_STYLES } from "../lib/scroll-style";
 import { SCALE_MODES, ZOOM_LEVELS, type RemoteSession, type ScaleMode } from "../lib/session";
@@ -33,7 +32,6 @@ import {
   IconEye,
   IconFit,
   IconGamepad,
-  IconInfo,
   IconKeyboard,
   IconMic,
   IconMicOff,
@@ -128,7 +126,6 @@ const combosFor = (platform: Platform | null, os: string) => {
 
 type Menu =
   | null
-  | "input"
   | "quality"
   | "mouse"
   | "scale"
@@ -489,43 +486,9 @@ export function SessionView({ s }: { s: RemoteSession }) {
           </div>
           <AnnotationToggle s={s} screen={s.screen} />
 
-          {(s.viewOnlySupported || s.viewOnly) && (
-            <button
-              className={`tb-btn ${s.watching ? "on" : ""}`}
-              aria-pressed={s.watching}
-              disabled={s.hostWatching || s.viewOnlyPending || !live}
-              title={t(s.hostWatching ? "session.inputDenied" : s.viewOnly ? "session.resumeControl" : "session.viewOnly")}
-              onClick={() => {
-                setMenu(null);
-                s.setViewOnly(!s.viewOnly);
-              }}
-            >
-              {t(s.viewOnlyPending ? "session.switchingViewOnly" : "session.viewOnly")}
-            </button>
-          )}
-          <div className="menu-anchor">
-            <button type="button" className={`tb-btn ${menu === "input" ? "on" : ""}`}
-              onClick={() => toggleMenu("input")} aria-expanded={menu === "input"}>
-              {t("session.input")}
-            </button>
-            {menu === "input" && (
-              <Dropdown onClose={closeMenu}>
-                {(["mouse", "keyboard"] as const).map((device) => (
-                  <label className="dd-item" key={device}>
-                    <span>
-                      {t(device === "mouse" ? "session.forwardMouse" : "session.forwardKeyboard")}
-                      {!s.hostInput[device] && <small className="muted"> · {t("session.inputDenied")}</small>}
-                    </span>
-                    <input type="checkbox" checked={s.localInput[device]}
-                      onChange={(e) => s.setLocalInput(device, e.target.checked)} />
-                  </label>
-                ))}
-              </Dropdown>
-            )}
-          </div>
-          {(s.mode === "desktop" || s.mode === "viewOnly") && <AnnotationTools session={s} />}
-          {!s.watching && <div className="menu-anchor">
-            <button className={`tb-btn icon ${menu === "keys" ? "on" : ""}`} title={t("session.shortcuts")} onClick={() => toggleMenu("keys")}>
+          {s.mode === "desktop" && <div className="menu-anchor">
+            <button className="tb-btn icon" aria-expanded={menu === "keys"} title={t("session.shortcuts")}
+              aria-label={t("session.shortcuts")} onClick={() => toggleMenu("keys")}>
               <IconKeyboard size={17} />
             </button>
             {menu === "keys" && (
@@ -581,7 +544,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
             )}
           </div>}
 
-          {!s.watching && s.mode === "desktop" && <div className="menu-anchor">
+          {s.mode === "desktop" && <div className="menu-anchor">
             <button
               className="tb-btn icon" aria-expanded={menu === "clipboard"}
               title={t("session.clipboard")}
@@ -652,18 +615,6 @@ export function SessionView({ s }: { s: RemoteSession }) {
                     checked={s.audioEnabled}
                     onChange={(e) => s.setAudioEnabled(e.target.checked)}
                   />
-                </label>
-                <label className="dd-item audio-volume">
-                  <span>{t("session.volume")}</span>
-                  <input
-                    type="range" min={0} max={100} step={1}
-                    aria-label={t("session.volume")}
-                    aria-valuetext={`${Math.round(s.audioVolume * 100)}%`}
-                    value={Math.round(s.audioVolume * 100)}
-                    disabled={!s.audioEnabled}
-                    onChange={(e) => s.setAudioVolume(e.target.valueAsNumber / 100)}
-                  />
-                  <span>{Math.round(s.audioVolume * 100)}%</span>
                 </label>
                 {s.hostMute !== null && (
                   <label className="dd-item toggle" htmlFor={hostMuteId}>
@@ -848,7 +799,6 @@ export function SessionView({ s }: { s: RemoteSession }) {
               {menu === "mouse" && <MouseMenu s={s} onClose={closeMenu} />}
             </div>
           )}
-          </div>
           {(!s.application || (s.appWindow && !detachedApp)) && <div className="menu-anchor">
             <button
               className={`tb-btn icon ${s.scaleMode !== "fit" ? "on" : ""}`} aria-expanded={menu === "scale"}
@@ -861,20 +811,6 @@ export function SessionView({ s }: { s: RemoteSession }) {
             {menu === "scale" && <ScaleMenu s={s} onClose={closeMenu} />}
           </div>}
           <FullscreenControls fullscreen={immersive} target={s} onToggle={fullscreen} />
-          {api.kind === "desktop" && OS === "win" && (
-            <button
-              type="button"
-              className="tb-btn icon"
-              title={t("session.exportDiagnostics")}
-              aria-label={t("session.exportDiagnostics")}
-              onClick={() => {
-                const time = new Date().toISOString().replace(/[:.]/g, "-");
-                saveBlob(new Blob([s.diagnosticLog()], { type: "text/plain;charset=utf-8" }), `Airhand-session-${time}.log`);
-              }}
-            >
-              <IconInfo size={17} />
-            </button>
-          )}
           <span className="tb-sep" />
           <button
             className="tb-btn icon danger"
@@ -891,9 +827,9 @@ export function SessionView({ s }: { s: RemoteSession }) {
         className={`stage ${dropping ? "dropping" : ""}`}
         // 拖到画面上的文件（文件夹也行）：放进对方的剪贴板，在对方那里粘贴（见 files.ts）。桌面版的窗口里拖放由 Tauri 接管
         onDragOver={(e) => {
-          if (!live || !e.dataTransfer.types.includes("Files")) return;
+          if (api.kind !== "web" || !live || !e.dataTransfer.types.includes("Files")) return;
           e.preventDefault();
-          if (!s.canAnnotate && !s.clipboardSync) {
+          if (!s.clipboardSync) {
             e.dataTransfer.dropEffect = "none";
             return;
           }
@@ -904,16 +840,9 @@ export function SessionView({ s }: { s: RemoteSession }) {
           if (e.currentTarget === e.target) setDropping(false);
         }}
         onDrop={(e) => {
-          if (!live) return;
+          if (api.kind !== "web" || !live) return;
           e.preventDefault();
           setDropping(false);
-          const image = [...e.dataTransfer.files].find((f) => f.type.startsWith("image/") || /\.(apng|webp)$/i.test(f.name));
-          if (image && s.canAnnotate) {
-            void s.addOverlayImage(image).then((result) => {
-              setToast(t(result === "preview" ? "session.animationPreview" : result ? "session.imageAdded" : "session.imageFailed"));
-            });
-            return;
-          }
           if (!s.clipboardSync) return;
           const files = LocalFiles.fromDataTransfer(e.dataTransfer);
           if (files && s.offerFiles(files)) setToast(t("session.filesOffered"));
@@ -939,7 +868,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
             <span role={s.privacyWarning ? "alert" : undefined}>{notice}</span>
           </button>
         )}
-        {live && !s.viewOnly && s.gamePaused && <div className="lock-hint">{t("session.clickToLock")}</div>}
+        {live && s.gamePaused && <div className="lock-hint">{t("session.clickToLock")}</div>}
         {s.remoteFiles && (
           <div className="files-bar">
             <span className="files-bar-text">
@@ -1248,5 +1177,3 @@ function Dropdown({ children, onClose, className = "" }: { children: ReactNode; 
     </Popover>
   );
 }
-
-
