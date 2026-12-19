@@ -848,7 +848,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
               {menu === "mouse" && <MouseMenu s={s} onClose={closeMenu} />}
             </div>
           )}
-          </>}
+          </div>
           {(!s.application || (s.appWindow && !detachedApp)) && <div className="menu-anchor">
             <button
               className={`tb-btn icon ${s.scaleMode !== "fit" ? "on" : ""}`} aria-expanded={menu === "scale"}
@@ -1248,4 +1248,5 @@ function Dropdown({ children, onClose, className = "" }: { children: ReactNode; 
     </Popover>
   );
 }
+
 
