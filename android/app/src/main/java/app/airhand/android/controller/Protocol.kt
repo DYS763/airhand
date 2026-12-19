@@ -201,7 +201,7 @@ object Commands {
     fun audio(sid: Int, enabled: Boolean): JSONObject = cmd("audio", sid).put("enabled", enabled)
     fun hostMute(sid: Int, on: Boolean): JSONObject = cmd("hostMute", sid).put("on", on)
     fun viewOnly(sid: Int, on: Boolean): JSONObject = cmd("viewOnly", sid).put("on", on)
-`r`n
+
     internal fun annotation(sid: Int, op: AnnotationOp): JSONObject {
         val json = JSONObject()
         val bounds = op.display?.let {
@@ -256,4 +256,5 @@ object Resume {
         return (0 until 16).joinToString("") { "%02x".format(a.optInt(it) and 0xff) }
     }
 }
+
 

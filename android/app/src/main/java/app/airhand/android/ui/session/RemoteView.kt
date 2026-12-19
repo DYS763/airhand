@@ -73,6 +73,8 @@ import kotlin.math.sign
  */
 @SuppressLint("ViewConstructor")
 class RemoteView(context: Context, private val host: Host) : FrameLayout(context), TextureView.SurfaceTextureListener {
+    internal var mouseForwarding: Boolean = true
+    internal var keyboardForwarding: Boolean = true
 
     interface Host {
         fun onSurface(surface: Surface?)
@@ -1464,3 +1466,4 @@ internal class SmoothWheel(
         private const val SNAP = 4f
     }
 }
+
