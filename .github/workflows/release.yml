@@ -117,7 +117,7 @@ jobs:
           echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
           echo "registry=$registry" >> "$GITHUB_OUTPUT"
           {
-            echo "### Airhand $version"
+            echo "### Airhand-DYS $version"
             echo "- Pre-release: $prerelease"
             echo "- Server: \`$AIRHAND_SERVER\`"
             echo "- Updates from: \`$AIRHAND_UPDATE_REPO\`"
@@ -630,7 +630,7 @@ jobs:
           | Relay server, Linux arm64 | $(link "airhand-server_${v}_linux-arm64.tar.gz") |
           | Relay server, Windows x64 | $(link "airhand-server_${v}_windows-x64.zip") |
 
-          - **macOS**: ad-hoc signed, not notarized, so macOS refuses to open it ("damaged" / "can't be verified"). After dragging Airhand into Applications, run this once in Terminal: \`xattr -dr com.apple.quarantine /Applications/Airhand.app\`
+          - **macOS**: ad-hoc signed, not notarized, so macOS refuses to open it ("damaged" / "can't be verified"). After dragging Airhand-DYS into Applications, run this once in Terminal: \`xattr -dr com.apple.quarantine /Applications/Airhand-DYS.app\`
           - **Android TV / Google TV**: the same APK; sideload it (e.g. \`adb install\`) and it shows up in the TV's launcher. View only, operated entirely with the remote
           - **Linux**: \`sudo apt install ./Airhand_${v}_linux-x64.deb\` (pulls in the tray, audio and GStreamer dependencies)
           - **iOS**: the IPA has no real signature; re-sign it (Sideloadly, AltStore or your own certificate) before installing
@@ -699,7 +699,7 @@ jobs:
           if ! gh release view "$TAG" > /dev/null 2>&1; then
             pre=()
             [ "$PRERELEASE" = true ] && pre=(--prerelease)
-            gh release create "$TAG" --draft --verify-tag --title "Airhand $TAG" \
+            gh release create "$TAG" --draft --verify-tag --title "Airhand-DYS $TAG" \
               --notes-file notes.md --generate-notes "${pre[@]}"
           fi
           gh release upload "$TAG" dist/* --clobber

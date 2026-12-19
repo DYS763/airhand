@@ -149,14 +149,14 @@ pub struct Loopback {
     enumerator: IMMDeviceEnumerator,
     device_id: String,
     stream: CaptureStream,
+    process: bool,
+    _com: Com,
 }
 
 struct CaptureStream {
     client: IAudioClient,
     capture: IAudioCaptureClient,
     conv: Converter,
-    process: bool,
-    _com: Com,
 }
 
 impl Loopback {
@@ -168,7 +168,7 @@ impl Loopback {
     }
 
     pub(super) fn mode_changed(&self) -> bool {
-        self.stream.process != super::mute::active()
+        self.process != super::mute::active()
     }
 
     /// `auto_convert=false` 时直接按设备混音格式采集（测试兜底路径用）。
@@ -204,9 +204,9 @@ impl Loopback {
                     client,
                     capture,
                     conv,
-                    process: process.is_some(),
-                    _com: com,
                 },
+                process: process.is_some(),
+                _com: com,
             })
         }
     }

@@ -143,9 +143,6 @@ impl Files {
     /// 本机剪贴板里有了这些文件：公告给对方（之前的公告作废，正在取的照样给完）。返回公告的编号；
     /// 一项都没有时不公告（`None`）
     pub fn offer(&self, provider: Arc<dyn Provider>) -> Option<u32> {
-        if *self.0.paused.borrow() {
-            return None;
-        }
         serve::offer(&self.0, provider, false)
     }
 

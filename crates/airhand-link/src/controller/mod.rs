@@ -594,7 +594,6 @@ impl ControllerService {
             }
             _ => return Err(Problem::failed("conflicting session modes")),
         };
-        intro.view_only = opts.view_only;
         let (live, grant, link) = self
             .open_link(code, host_key, pairing.as_deref(), opts.resume, &intro)
             .await?;
@@ -709,7 +708,6 @@ impl ControllerService {
         live: Live,
         grant: SessionGrant,
         link: Established,
-        view_only: bool,
         ui: Arc<dyn SessionUi>,
         frontend: Frontend,
         session_mode: SessionMode,
@@ -762,7 +760,7 @@ impl ControllerService {
         });
         let (mode, clipboard) = match frontend {
             Frontend::Desktop { clipboard, sync } => {
-                let enabled = Arc::new(AtomicBool::new(sync && !view_only));
+                let enabled = Arc::new(AtomicBool::new(sync));
                 let mode = session::Mode::Desktop {
                     clip: Arc::new(Mutex::new(clipboard)),
                     enabled: enabled.clone(),
@@ -900,9 +898,6 @@ impl ControllerService {
             Command::Mic { sid, enabled } => {
                 let sessions = self.inner.sessions.lock().unwrap();
                 let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
-                if s.view_only && enabled {
-                    return Ok(());
-                }
                 s.mic.on.store(enabled, Ordering::Relaxed);
                 return s.tx.send(ControllerMsg::Mic { enabled });
             }
@@ -931,7 +926,7 @@ impl ControllerService {
                 let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
                 // 网页版、Android 没有这个开关：剪贴板由界面自己决定发不发
                 if let Some(c) = &s.clipboard {
-                    c.store(enabled && !s.view_only, Ordering::Relaxed);
+                    c.store(enabled, Ordering::Relaxed);
                     if !enabled {
                         // 不让正在取回的图片在关闭同步之后才写进本机剪贴板。
                         s.files.remote_cleared();
@@ -1004,9 +999,6 @@ impl ControllerService {
     fn send(&self, sid: u32, msg: ControllerMsg) -> Result<(), Problem> {
         let sessions = self.inner.sessions.lock().unwrap();
         let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
-        if s.view_only && matches!(msg, ControllerMsg::Privacy { .. }) {
-            return Ok(());
-        }
         s.tx.send(msg)
     }
 
@@ -1016,9 +1008,6 @@ impl ControllerService {
     fn input(&self, sid: u32, msg: ControllerMsg) -> Result<(), Problem> {
         let sessions = self.inner.sessions.lock().unwrap();
         let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
-        if s.view_only {
-            return Ok(());
-        }
         let mut held = s.held.lock().unwrap();
         if let Some(q) = held.as_mut() {
             q.push_back(msg);
@@ -1038,13 +1027,18 @@ impl ControllerService {
             }
             // 按顺序发出去；发的时候又来了的也排在后面一起发，空了才不再扣
             loop {
-                let mut held = held.lock().unwrap();
-                let Some(next) = held.as_mut().and_then(VecDeque::pop_front) else {
-                    *held = None;
-                    break;
+                let next = {
+                    let mut held = held.lock().unwrap();
+                    match held.as_mut().and_then(VecDeque::pop_front) {
+                        Some(m) => m,
+                        None => {
+                            *held = None;
+                            break;
+                        }
+                    }
                 };
                 if tx.send(next).is_err() {
-                    held.take();
+                    held.lock().unwrap().take();
                     break;
                 }
             }
@@ -1153,16 +1147,6 @@ fn send_clipboard(bulk: &mpsc::Sender<Bytes>, text: String) {
     if let Err(mpsc::error::TrySendError::Full(_)) = bulk.try_send(Bytes::from(msg)) {
         warn!("the clipboard lane is busy (slow network), dropped this clipboard update");
     }
-}
-
-fn send_annotation(bulk: &mpsc::Sender<Bytes>, msg: ControllerMsg) -> Result<(), Problem> {
-    let bytes = framing::encode_with_spare(&msg, SEAL_OVERHEAD);
-    if bytes.len() - framing::PREFIX + SEAL_OVERHEAD > airhand_proto::MAX_BULK_MSG {
-        return Err(Problem::failed("annotation image exceeds the bulk lane budget"));
-    }
-    bulk.try_send(Bytes::from(bytes)).map_err(|_| {
-        Problem::failed("the annotation lane is busy (slow network)")
-    })
 }
 
 /// 远程终端的一条请求

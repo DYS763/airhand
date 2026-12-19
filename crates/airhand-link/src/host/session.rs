@@ -28,7 +28,7 @@ use std::time::Duration;
 
 use airhand_proto::handshake::{DeviceAction, SessionMode};
 use airhand_proto::session::{
-    Annotation, ByeReason, DeviceActionStatus, HostMsg, InputEvent, QualitySettings, StreamView,
+    ByeReason, DeviceActionStatus, HostMsg, InputEvent, QualitySettings, StreamView,
 };
 use anyhow::{Result, bail};
 use bytes::Bytes;
@@ -189,25 +189,14 @@ pub enum Request {
     VirtualDisplay(airhand_proto::session::VirtualDisplaySettings),
     /// 远程终端的请求：会话自己处理（[`super::terminal`]），不会到平台
     Terminal(TermRequest),
-    /// Windows 被控端切换当前会话的仅观看模式。
-    ViewOnly(bool),
-    Annotation {
-        op: Annotation,
-        bounds: Option<[i32; 4]>,
-    },
 }
 
 impl Request {
-    /// 仅观看会话允许媒体设置、切换权限和发送批注。
+    /// 仅观看只放行音视频请求。新加的操作默认不允许。
     fn allowed_for_viewer(&self) -> bool {
         matches!(
             self,
-            Self::Settings(_)
-                | Self::Keyframe(_)
-                | Self::View(_)
-                | Self::Audio(_)
-                | Self::ViewOnly(_)
-                | Self::Annotation { .. }
+            Self::Settings(_) | Self::Keyframe(_) | Self::View(_) | Self::Audio(_)
         )
     }
 }
@@ -241,7 +230,6 @@ pub struct Start {
     pub view: Vec<StreamView>,
     /// 一开始就要防窥模式（重连时控制端带上的，见 `airhand_proto::session` 的"防窥模式"）
     pub privacy: bool,
-    pub view_only: bool,
 }
 
 /// 交给平台的发送端（[`serve`] 的 `platform` 拿到它们）
@@ -531,7 +519,6 @@ async fn drive<P: Platform>(
             audio: admitted.audio,
             view: admitted.view.clone(),
             privacy: !view_only && admitted.privacy,
-            view_only,
         })
         .await?;
     info!(session_id, "session started");
@@ -1012,7 +999,6 @@ mod tests {
                     audio: true,
                     view: Vec::new(),
                     privacy: false,
-                    view_only: true,
                 }),
                 Call::Confirmed,
                 Call::Request(Request::View(vec![StreamView::display(1)])),
@@ -1163,7 +1149,6 @@ mod tests {
                     audio: true,
                     view: Vec::new(),
                     privacy: false,
-                    view_only: false,
                 }),
                 Call::Request(Request::Input(click())),
                 Call::Request(Request::Settings(fast().sanitized())),

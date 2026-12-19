@@ -12,14 +12,16 @@
 //! 被控端一直运行，打开主窗口也不停：菜单和图标显示的总是被控端的状态（主窗口的控制端自己显示它和服务器的连接）。
 
 use std::sync::OnceLock;
+#[cfg(windows)]
+use tauri::menu::Submenu;
 
 use tauri::image::Image;
-use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Wry};
 
 use crate::Action;
-use crate::status::{AppStatus, AwdlView, ServiceStatus};
+use crate::status::{AppStatus, AwdlView};
 use crate::update::{UpdateProblem, UpdateState, UpdateStatus};
 use airhand_link::ServerState;
 
@@ -188,43 +190,6 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
     }
     menu.append(&PredefinedMenuItem::separator(app)?)?;
 
-    match st.service {
-        Some(svc) => service_items(app, &menu, st, svc)?,
-        // 被控端在本进程里（macOS、Linux，Windows 仅为当前用户安装、调试构建）：和服务里的一样一直运行，
-        // 打开控制台也不停
-        None => {
-            host_items(app, &menu, st)?;
-            menu.append(&PredefinedMenuItem::separator(app)?)?;
-            menu.append(&item(app, "console", tr!("打开控制台", "Open console"))?)?;
-            #[cfg(windows)]
-            if let Some(on) = st.user_autostart {
-                menu.append(&CheckMenuItem::with_id(
-                    app,
-                    "autostart",
-                    tr!("登录时自动启动", "Start when you sign in"),
-                    true,
-                    on,
-                    None::<&str>,
-                )?)?;
-            }
-            #[cfg(target_os = "macos")]
-            if let Some(s) = st.login_item {
-                menu.append(&login_item_entry(app, s)?)?;
-            }
-        }
-    }
-    // 被控端的设置：知道现在的设置时才有（被控端启动了；Windows 安装版：连上了服务里的被控端）
-    #[cfg(windows)]
-    if let Some(disabled) = st.host.annotations_disabled {
-        menu.append(&CheckMenuItem::with_id(
-            app,
-            "annotations_disabled",
-            tr!("关闭批注和贴图", "Disable remote annotations and images"),
-            true,
-            disabled,
-            None::<&str>,
-        )?)?;
-    }
     #[cfg(windows)]
     if let Some(exclusions) = &st.host.audio_exclusions {
         let audio = Submenu::new(
@@ -299,241 +264,6 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
     }
     menu.append(&item(app, "quit", tr!("退出 Airhand", "Quit Airhand"))?)?;
     Ok(menu)
-}
-
-/// Windows 安装版的被控端在系统服务里运行，控制台随时可以打开。
-fn service_items(
-    app: &AppHandle,
-    menu: &Menu<Wry>,
-    st: &AppStatus,
-    service: ServiceStatus,
-) -> tauri::Result<()> {
-    if service.connected {
-        host_items(app, menu, st)?;
-    } else if !service.running {
-        menu.append(&label(
-            app,
-            tr!("被控端服务：未运行", "Host service: not running"),
-        )?)?;
-        menu.append(&item(
-            app,
-            "start_service",
-            tr!("启动被控端服务", "Start the host service"),
-        )?)?;
-    } else if service.elsewhere {
-        menu.append(&label(
-            app,
-            tr!(
-                "被控端在屏幕前的另一个用户那里运行",
-                "The host runs for the other user at the screen"
-            ),
-        )?)?;
-    } else {
-        menu.append(&label(
-            app,
-            tr!("被控端服务：正在启动…", "Host service: starting…"),
-        )?)?;
-    }
-    menu.append(&PredefinedMenuItem::separator(app)?)?;
-    menu.append(&item(app, "console", tr!("打开控制台", "Open console"))?)?;
-    menu.append(&CheckMenuItem::with_id(
-        app,
-        "autostart",
-        tr!("开机自动启动", "Start with Windows"),
-        service.connected,
-        service.autostart,
-        None::<&str>,
-    )?)?;
-    Ok(())
-}
-
-#[cfg(target_os = "macos")]
-fn login_item_entry(
-    app: &AppHandle,
-    state: crate::login_item::State,
-) -> tauri::Result<CheckMenuItem<Wry>> {
-    use crate::login_item::State;
-    let text = match state {
-        State::NotInstalled => tr!(
-            "登录时自动启动（先把 Airhand 拖进“应用程序”文件夹）",
-            "Open at login (move Airhand to the Applications folder first)"
-        ),
-        State::NeedsApproval => tr!(
-            "登录时自动启动（要在系统设置里允许，点击打开）",
-            "Open at login (allow it in System Settings, click to open)"
-        ),
-        State::On | State::Off => tr!("登录时自动启动", "Open at login"),
-    };
-    CheckMenuItem::with_id(
-        app,
-        "autostart",
-        text,
-        state != State::NotInstalled,
-        state == State::On,
-        None::<&str>,
-    )
-}
-
-/// 被控端菜单里的配对设置和各控制端独立权限。
-fn host_items(app: &AppHandle, menu: &Menu<Wry>, st: &AppStatus) -> tauri::Result<()> {
-    #[cfg(target_os = "macos")]
-    permission_items(app, menu)?;
-    #[cfg(windows)]
-    windows_to_go_items(app, menu)?;
-
-    if st.host.server == ServerState::Connected && st.host.code.is_some() {
-        menu.append(&item(
-            app,
-            "new_code",
-            tr!(
-                "更换控制码（旧码立即失效，配对也全部作废）",
-                "Change control code (old code stops working, all pairings are revoked)"
-            ),
-        )?)?;
-        pairing_items(app, menu, st)?;
-    }
-
-    if !st.host.controllers.is_empty() {
-        menu.append(&PredefinedMenuItem::separator(app)?)?;
-        for controller in st.host.controllers.iter() {
-            let name = if controller.peer.name.is_empty() {
-                tr!("未知设备", "Unknown device")
-            } else {
-                controller.peer.name.clone()
-            };
-            let title = match &controller.safety {
-                Some(code) => tr!(
-                    "{name} ({ip}) · 安全码 {code}",
-                    "{name} ({ip}) · safety code {code}",
-                    ip = controller.peer.ip
-                ),
-                None => format!("{name} ({})", controller.peer.ip),
-            };
-            if let Some(grant) = controller.input {
-                let device = Submenu::new(app, title, true)?;
-                for (kind, text, checked) in [
-                    (
-                        "view",
-                        tr!("仅观看", "View only"),
-                        !grant.mouse && !grant.keyboard,
-                    ),
-                    ("mouse", tr!("允许鼠标", "Allow mouse"), grant.mouse),
-                    (
-                        "keyboard",
-                        tr!("允许键盘", "Allow keyboard"),
-                        grant.keyboard,
-                    ),
-                ] {
-                    device.append(&CheckMenuItem::with_id(
-                        app,
-                        format!("host_input:{kind}:{}", controller.session_id),
-                        text,
-                        true,
-                        checked,
-                        None::<&str>,
-                    )?)?;
-                }
-                menu.append(&device)?;
-            } else {
-                menu.append(&label(app, title)?)?;
-            }
-        }
-    }
-    Ok(())
-}
-
-fn pairing_items(app: &AppHandle, menu: &Menu<Wry>, st: &AppStatus) -> tauri::Result<()> {
-    let Some(pairing) = &st.host.pairing else {
-        return Ok(());
-    };
-    if st.host.pairing_locked {
-        menu.append(&item(
-            app,
-            "new_pairing",
-            tr!(
-                "⚠ 有人多次输错配对码，配对已暂停（点击换一个配对码）",
-                "⚠ Pairing paused after too many wrong codes (click for a new pairing code)"
-            ),
-        )?)?;
-    } else {
-        let code = format!("{} {}", &pairing[..3], &pairing[3..]);
-        menu.append(&label(
-            app,
-            tr!(
-                "配对码：{code}（第一次连接本机时要输入）",
-                "Pairing code: {code} (needed the first time a controller connects)"
-            ),
-        )?)?;
-        menu.append(&item(
-            app,
-            "new_pairing",
-            tr!("更换配对码", "Change pairing code"),
-        )?)?;
-    }
-    if st.host.paired > 0 {
-        let count = st.host.paired;
-        menu.append(&item(
-            app,
-            "forget_paired",
-            tr!(
-                "忘掉已配对的 {count} 个控制端（下次要重新输入配对码）",
-                "Forget {count} paired controller(s) (they'll need the pairing code again)"
-            ),
-        )?)?;
-    }
-    Ok(())
-}
-
-#[cfg(target_os = "macos")]
-fn permission_items(app: &AppHandle, menu: &Menu<Wry>) -> tauri::Result<()> {
-    let permissions = crate::host::macos::permissions();
-    if !permissions.screen {
-        menu.append(&item(
-            app,
-            "perm_screen",
-            tr!(
-                "⚠ 需要“屏幕与系统录音”权限（点击打开设置）",
-                "⚠ Needs Screen & System Audio Recording permission (click to open Settings)"
-            ),
-        )?)?;
-    }
-    if !permissions.input {
-        menu.append(&item(
-            app,
-            "perm_input",
-            tr!(
-                "⚠ 需要“辅助功能”权限才能操作本机（点击打开设置）",
-                "⚠ Needs Accessibility permission to be controlled (click to open Settings)"
-            ),
-        )?)?;
-    }
-    if !permissions.screen || !permissions.input {
-        menu.append(&PredefinedMenuItem::separator(app)?)?;
-    }
-    Ok(())
-}
-
-#[cfg(windows)]
-fn windows_to_go_items(app: &AppHandle, menu: &Menu<Wry>) -> tauri::Result<()> {
-    if !crate::host::encoder::windows_to_go() {
-        return Ok(());
-    }
-    menu.append(&label(
-        app,
-        tr!(
-            "⚠ 本机被标记成了 Windows To Go，用不了硬件编码，远程画面帧率低",
-            "⚠ Windows is marked as Windows To Go: no hardware encoding, low frame rate"
-        ),
-    )?)?;
-    menu.append(&label(
-        app,
-        tr!(
-            r"    不是从 U 盘启动的话：把注册表 HKLM\SYSTEM\CurrentControlSet\Control 的 PortableOperatingSystem 改成 0，再重启",
-            r"    Not booting from a USB drive? Set PortableOperatingSystem in HKLM\SYSTEM\CurrentControlSet\Control to 0, then restart"
-        ),
-    )?)?;
-    menu.append(&PredefinedMenuItem::separator(app)?)?;
-    Ok(())
 }
 
 /// 菜单显示和点击都以已生效的设置为准。没有 action 的项暂时不能切换。
@@ -616,7 +346,6 @@ fn settings_items(app: &AppHandle, menu: &Menu<Wry>, st: &AppStatus) -> tauri::R
                     "⚠ Reinstall the helper that pauses AirDrop…"
                 ),
             )?)?;
-
         } else if v.paused {
             menu.append(&label(app, tr!("隔空投送已暂停", "AirDrop is paused"))?)?;
         }

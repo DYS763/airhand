@@ -541,76 +541,6 @@ pub mod gamepad_buttons {
     pub const Y: u16 = 0x8000;
 }
 
-#[derive(Encode, Decode, Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
-pub struct InputPermissions {
-    #[n(0)]
-    pub mouse: bool,
-    #[n(1)]
-    pub keyboard: bool,
-}
-
-impl Default for InputPermissions {
-    fn default() -> Self {
-        Self {
-            mouse: true,
-            keyboard: true,
-        }
-    }
-}
-
-impl InputPermissions {
-    pub fn allows(self, event: &InputEvent) -> bool {
-        match event {
-            InputEvent::MouseMove { .. }
-            | InputEvent::MouseDelta { .. }
-            | InputEvent::MouseButton { .. }
-            | InputEvent::Wheel { .. }
-            | InputEvent::Touch { .. } => self.mouse,
-            InputEvent::Key { .. } | InputEvent::Text { .. } | InputEvent::System { .. } => {
-                self.keyboard
-            }
-            // 手柄有单独的控制端开关，不受鼠标和键盘权限影响。
-            InputEvent::Gamepad { .. } | InputEvent::GamepadRemoved { .. } => true,
-            InputEvent::ReleaseAll => true,
-        }
-    }
-}
-
-#[cfg(test)]
-#[test]
-fn annotation_status_is_compatible_with_older_peers() {
-    #[derive(Encode, Decode)]
-    enum OldHostMsg {
-        #[n(24)]
-        AnnotationReady {
-            #[n(0)]
-            available: bool,
-        },
-    }
-
-    let old = minicbor::to_vec(OldHostMsg::AnnotationReady { available: true }).unwrap();
-    assert!(matches!(
-        minicbor::decode::<HostMsg>(&old).unwrap(),
-        HostMsg::AnnotationReady {
-            available: true,
-            detail: None,
-            gif: None,
-            animated_images: None,
-        }
-    ));
-    let current = HostMsg::AnnotationReady {
-        available: false,
-        detail: Some("OpenInputDesktop failed".into()),
-        gif: Some(true),
-        animated_images: Some(true),
-    };
-    let bytes = minicbor::to_vec(current).unwrap();
-    assert!(matches!(
-        minicbor::decode::<OldHostMsg>(&bytes).unwrap(),
-        OldHostMsg::AnnotationReady { available: false }
-    ));
-}
-
 open_enum! {
     /// 被控端的防窥模式（见模块说明的"防窥模式"）。不认识的值（对方版本新增的）控制端当作不支持
     pub enum PrivacyState {
@@ -741,9 +671,6 @@ impl HostMsg {
             | HostMsg::Extension { .. }
             | HostMsg::Gamepad { .. }
             | HostMsg::Rumble { .. }
-            | HostMsg::ViewOnly { .. }
-            | HostMsg::AnnotationReady { .. }
-            | HostMsg::InputPermissions(_)
             | HostMsg::Terminal(_) => SessionLane::Control,
         }
     }
@@ -1246,10 +1173,6 @@ impl ControllerMsg {
             | Self::PositionExtension(_)
             | Self::VirtualDisplay(_)
             | Self::Terminal(_) => SessionLane::Control,
-            Self::Annotation { op, .. } => match op {
-                Annotation::Image { data: Some(_), .. } => SessionLane::Bulk,
-                _ => SessionLane::Control,
-            },
         }
     }
 }

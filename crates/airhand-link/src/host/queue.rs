@@ -93,9 +93,6 @@ impl Place {
             | HostMsg::Extension { .. }
             | HostMsg::Applications { .. }
             | HostMsg::Gamepad { .. }
-            | HostMsg::ViewOnly { .. }
-            | HostMsg::AnnotationReady { .. }
-            | HostMsg::InputPermissions(_)
             | HostMsg::Files(_)
             // 终端的输出按顺序排队（排满了稍后再试，见 super::terminal）
             | HostMsg::Terminal(_) => queued(None),
@@ -551,11 +548,7 @@ mod tests {
         }
         assert_eq!(tx.send(&image(1)), Err(SendError::Full));
         drain(&mut bulk);
-        // 空队列允许单条消息超过队列预算，但仍不能超过协议的单帧上限。
-        tx.send(&clipboard(BULK_BYTES + 1)).unwrap();
-        assert_eq!(tx.send(&image(1)), Err(SendError::Full));
-        assert_eq!(drain(&mut bulk).len(), 1);
-        let huge = Outbox::encode(&clipboard(airhand_proto::MAX_BULK_MSG + 1));
+        let huge = Outbox::encode(&clipboard(BULK_BYTES + 1));
         assert_eq!(tx.send_encoded(huge), Err(SendError::TooLarge));
         assert!(bulk.try_recv().is_none());
         let mut h = hello("large");

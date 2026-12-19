@@ -120,20 +120,11 @@ pub enum ToAgent {
     SetPlayRemoteSound {
         on: bool,
     },
-    /// 主窗口的设置里的"结束远程后锁屏"（见 `crate::host::ending`）：写进 config.toml，马上生效
-    /// 托盘菜单里的"结束远程后锁屏"（见 `crate::host::ending`）：写进 config.toml，马上生效
-    SetInput {
-        session_id: u64,
-        setting: crate::host::gate::InputSetting,
-        on: bool,
-    },
-    SetAnnotationsDisabled {
-        disabled: bool,
-    },
     ChangeAudioExclusions {
         add: Vec<String>,
         remove: Option<String>,
     },
+    /// 主窗口的设置里的"结束远程后锁屏"（见 `crate::host::ending`）：写进 config.toml，马上生效
     SetLockOnEnd {
         on: bool,
     },
@@ -444,6 +435,12 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) -> Option<FromAgen
                 Ok(Err(e)) => warn!("can't save the remote sound preference: {e:#}"),
                 Err(e) => warn!("can't save the remote sound preference: {e}"),
             }
+        }
+        ToAgent::ChangeAudioExclusions { add, remove } => {
+            let hub = hub.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                crate::host::change_audio_exclusions(&hub, add, remove)
+            }).await;
         }
         ToAgent::SetLockOnEnd { on } => {
             let hub = hub.clone();

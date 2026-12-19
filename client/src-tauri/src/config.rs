@@ -205,7 +205,6 @@ pub struct Settings {
     /// 远程终端里跑什么 shell（`terminal_shell`，模板里没有它）：Windows 是一整条命令行（例如
     /// `"C:\Program Files\Git\bin\bash.exe" --login -i`），macOS / Linux 是 shell 的路径。没写：用登录的用户平时用的
     pub terminal_shell: Option<String>,
-    pub annotations_disabled: bool,
     pub audio_exclusions: Vec<String>,
     /// 不自动睡眠（`prevent_sleep`，macOS 被控端，见 `host::power`）。模板里没有它：在菜单栏图标的菜单里切换时写入
     /// （[`save_prevent_sleep`]，马上生效，不用重新启动）
@@ -254,7 +253,6 @@ impl Default for Settings {
             remote_terminal: true,
             host_view_only: false,
             terminal_shell: None,
-            annotations_disabled: false,
             audio_exclusions: Vec::new(),
             prevent_sleep: false,
             pause_awdl: false,
@@ -397,9 +395,6 @@ fn parse(text: &str) -> Result<Settings> {
         && !v.trim().is_empty()
     {
         s.virtual_display_gpu = Some(v.trim().to_string());
-    }
-    if let Some(v) = doc.get("annotations_disabled").and_then(|v| v.as_bool()) {
-        s.annotations_disabled = v;
     }
     if let Some(v) = doc.get("audio_exclusions").and_then(|v| v.as_array()) {
         s.audio_exclusions = v
@@ -1358,15 +1353,6 @@ pub fn save_virtual_display_gpu(gpu: &str) -> Result<()> {
     })
 }
 
-/// 保存"结束远程后锁屏"（托盘菜单里切换的）
-#[cfg(windows)]
-pub fn save_annotations_disabled(disabled: bool) -> Result<()> {
-    edit(|doc| {
-        doc["annotations_disabled"] = toml_edit::value(disabled);
-        Ok(())
-    })
-}
-
 #[cfg(windows)]
 fn put_virtual_display_gpu(doc: &mut DocumentMut, gpu: &str) {
     if gpu.is_empty() {
@@ -1415,6 +1401,7 @@ pub fn save_privacy_saver(on: bool) -> Result<()> {
     })
 }
 
+#[cfg(windows)]
 pub fn save_audio_exclusions(exclusions: &[String]) -> Result<()> {
     edit(|doc| {
         let entries: toml_edit::Array = exclusions.iter().map(String::as_str).collect();
