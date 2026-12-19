@@ -302,6 +302,9 @@ struct Desktop {
     view_only: bool,
     controller: gamepad::Controller,
     gate: Option<Arc<DesktopGate>>,
+    policies: Option<watch::Receiver<super::gate::Policies>>,
+    input_permissions: airhand_proto::session::InputPermissions,
+    input_permissions_sent: bool,
     /// 握手指定的独立扩展屏：没有这块屏时不采集，不能切到普通桌面。
     extension: Option<ExtensionResolution>,
     /// 认证完成后暂存，控制端确认了握手（[`Platform::confirmed`]）才发布为活动控制端。
@@ -422,6 +425,7 @@ enum Tick {
     Audio(Option<String>),
     HostMute(bool),
     Permissions,
+    Policy,
     Displays,
     #[cfg(target_os = "linux")]
     Wayland(wayland::Event),
@@ -454,6 +458,9 @@ impl Desktop {
             view_only: mode == SessionMode::ViewOnly,
             controller,
             gate: None,
+            policies: None,
+            input_permissions: Default::default(),
+            input_permissions_sent: false,
             extension: match mode {
                 SessionMode::Extension(size) => Some(size),
                 _ => None,
@@ -837,11 +844,34 @@ impl Desktop {
         Ok(())
     }
 
-    /// 只有普通桌面允许标注。锁屏、防窥和仅观看期间不能把笔迹盖到本机屏幕上。
+    fn sync_input_policy(&mut self) -> Result<()> {
+        let Some(policies) = &self.policies else {
+            return Ok(());
+        };
+        let input = policies.borrow().input(&self.controller);
+        let changed = input != self.input_permissions;
+        if changed {
+            if let Some(injector) = &mut self.injector {
+                injector.handle(vec![InputEvent::ReleaseAll], &[]);
+            }
+            self.input_permissions = input;
+        }
+        if changed || !self.input_permissions_sent {
+            self.out.send(&HostMsg::InputPermissions(input))?;
+            self.input_permissions_sent = true;
+        }
+        Ok(())
+    }
+
+    /// 普通桌面包括仅观看会话。批注独立于键鼠权限，锁屏、防窥时仍撤回。
     fn sync_annotations(&mut self, reset: bool) -> Result<()> {
-        let allowed = self.identity.is_none()
-            && !self.view_only
-            && self.injector.is_some()
+        let disabled = self
+            .policies
+            .as_ref()
+            .is_some_and(|p| p.borrow().annotations_disabled);
+        let allowed = !disabled
+            && self.identity.is_none()
+            && (self.view_only || self.injector.is_some())
             && self.extension.is_none()
             && self.extended_view.before.is_none()
             && !self.view.is_empty()
@@ -1096,7 +1126,9 @@ impl Platform for Desktop {
         let controller = self.identity.as_ref().map(|(_, _, a)| a.key);
         if let Some((gate, ip, admitted)) = self.identity.take() {
             gate.admitted(self.session_id, ip, &admitted);
+            self.policies = Some(gate.policies());
             self.gate = Some(gate);
+            let _ = self.sync_input_policy();
         }
         #[cfg(target_os = "linux")]
         if let Some(sharing) = &mut self.sharing {
@@ -1190,6 +1222,8 @@ impl Platform for Desktop {
             // 晚到太久的输入已经换成了"释放所有按键"。交给注入线程就返回：在这里等它注入完的话，
             // 这期间 Pong、画面的确认、本机用户的断开都处理不了（见 input::thread）
             Request::Input(mut events) => {
+                self.sync_input_policy()?;
+                events.retain(|event| self.input_permissions.allows(event));
                 // 手柄不经过注入线程（那里可能正慢慢地输入一长段文字），直接交给虚拟手柄；"释放所有按键"两边都要
                 if gamepad::involves_gamepads(&events) {
                     self.gamepads.handle(&events);
@@ -1335,6 +1369,12 @@ impl Platform for Desktop {
             // 声音采集打不开 / 恢复了（只在控制端开着声音时）
             failure = audio_failure(&mut self.sound) => Tick::Audio(failure),
             muted = audio::mute::Lease::changed(&mut self.host_mute) => Tick::HostMute(muted),
+            _ = async {
+                match &mut self.policies {
+                    Some(p) => { let _ = p.changed().await; }
+                    None => std::future::pending::<()>().await,
+                }
+            } => Tick::Policy,
             _ = self.permission_tick.tick() => Tick::Permissions,
             _ = self.display_tick.tick() => Tick::Displays,
             status = mic_changed(&mut self.mic.lease) => Tick::Mic(status),
@@ -1418,6 +1458,10 @@ impl Platform for Desktop {
                 })?;
             }
             // 例如本机用户在会话中途打开了"辅助功能"：更新（两项都授予时撤下）控制端的提示
+            Tick::Policy => {
+                self.sync_input_policy()?;
+                self.sync_annotations(true)?;
+            }
             Tick::Permissions => {
                 let now = self.missing_permissions();
                 if now != self.missing {

@@ -411,7 +411,8 @@ fn show_console_window(app: &AppHandle) {
                 if theme.dark().is_none()
                     && let Ok(t) = w.theme()
                 {
-                    let _ = w.set_background_color(Some(theme::background(t == tauri::Theme::Dark)));
+                    let _ =
+                        w.set_background_color(Some(theme::background(t == tauri::Theme::Dark)));
                 }
                 #[cfg(target_os = "macos")]
                 metal::clear_webview_background(&w);
@@ -556,8 +557,22 @@ enum Action {
     SetLockOnEnd {
         on: bool,
     },
+    SetInput {
+        #[serde(rename = "sessionId")]
+        session_id: u64,
+        setting: host::gate::InputSetting,
+        on: bool,
+    },
+    SetAnnotationsDisabled {
+        disabled: bool,
+    },
     SetViewOnly {
         on: bool,
+    },
+    #[cfg(windows)]
+    ChangeAudioExclusions {
+        add: Vec<String>,
+        remove: Option<String>,
     },
     SetRemoteTerminal {
         on: bool,
@@ -624,6 +639,12 @@ fn do_action(app: &AppHandle, action: Action) {
     info!(?action, "app action");
     let state = app.state::<AppState>();
     match action {
+        #[cfg(windows)]
+        Action::ChangeAudioExclusions { add, remove } => {
+            if let Some(host) = &state.services.lock().unwrap().host {
+                host.change_audio_exclusions(&state.hub, add, remove);
+            }
+        }
         Action::KickAll | Action::NewCode => {
             let cmd = match action {
                 Action::KickAll => HostCmd::KickAll,
@@ -646,6 +667,34 @@ fn do_action(app: &AppHandle, action: Action) {
         Action::SetLockOnEnd { on } => {
             if let Some(h) = &state.services.lock().unwrap().host {
                 h.set_lock_on_end(&state.hub, on);
+            }
+        }
+        Action::SetInput {
+            session_id,
+            setting,
+            on,
+        } => {
+            if let Some(h) = &state.services.lock().unwrap().host {
+                match h {
+                    Hosting::InProcess(host) => host.gate().set_input(session_id, setting, on),
+                    #[cfg(windows)]
+                    Hosting::Service(link) => link.send(winsvc::ipc::ToAgent::SetInput {
+                        session_id,
+                        setting,
+                        on,
+                    }),
+                }
+            }
+        }
+        Action::SetAnnotationsDisabled { disabled } => {
+            if let Some(h) = &state.services.lock().unwrap().host {
+                match h {
+                    Hosting::InProcess(host) => host.gate().set_annotations_disabled(disabled),
+                    #[cfg(windows)]
+                    Hosting::Service(link) => {
+                        link.send(winsvc::ipc::ToAgent::SetAnnotationsDisabled { disabled })
+                    }
+                }
             }
         }
         Action::SetViewOnly { on } => {
@@ -740,7 +789,8 @@ fn do_action(app: &AppHandle, action: Action) {
                 }
             });
         }
-        Action::SetPauseAwdl { on } => {
+        Action::SetPauseAwdl { on } =>
+        {
             #[cfg(target_os = "macos")]
             if awdl::enabled() != on {
                 awdl::toggle(app);
@@ -848,6 +898,37 @@ pub(crate) fn on_menu(app: &AppHandle, id: &str) {
         }
         return;
     }
+    if let Some(value) = id.strip_prefix("host_input:") {
+        if let Some((kind, sid)) = value.split_once(':')
+            && let Ok(session_id) = sid.parse::<u64>()
+        {
+            let grant = app
+                .state::<AppState>()
+                .hub
+                .borrow()
+                .host
+                .controllers
+                .iter()
+                .find(|c| c.session_id == session_id)
+                .and_then(|c| c.input);
+            if let Some(grant) = grant {
+                let (setting, on) = match kind {
+                    "mouse" => (host::gate::InputSetting::Mouse, !grant.mouse),
+                    "keyboard" => (host::gate::InputSetting::Keyboard, !grant.keyboard),
+                    _ => return,
+                };
+                do_action(
+                    app,
+                    Action::SetInput {
+                        session_id,
+                        setting,
+                        on,
+                    },
+                );
+            }
+        }
+        return;
+    }
     match id {
         #[cfg(windows)]
         "audio_exclusion_add" => {
@@ -871,6 +952,22 @@ pub(crate) fn on_menu(app: &AppHandle, id: &str) {
                     Ok(()) => info!("control code copied"),
                     Err(e) => warn!("copying failed: {e}"),
                 }
+            }
+        }
+        "annotations_disabled" => {
+            let disabled = app
+                .state::<AppState>()
+                .hub
+                .borrow()
+                .host
+                .annotations_disabled;
+            if let Some(disabled) = disabled {
+                do_action(
+                    app,
+                    Action::SetAnnotationsDisabled {
+                        disabled: !disabled,
+                    },
+                );
             }
         }
         "kick_all" => do_action(app, Action::KickAll),

@@ -185,6 +185,44 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
     } else {
         0
     };
+    if let Some(disabled) = st.host.annotations_disabled {
+        menu.append(&CheckMenuItem::with_id(
+            app,
+            "annotations_disabled",
+            tr!("关闭批注和贴图", "Disable remote annotations and images"),
+            true,
+            disabled,
+            None::<&str>,
+        )?)?;
+    }
+    for controller in st
+        .host
+        .controllers
+        .iter()
+        .filter(|c| !c.terminal && !c.application && !c.extension)
+    {
+        if let Some(grant) = controller.input {
+            let device = Submenu::new(app, &controller.peer.name, true)?;
+            for (kind, title, checked) in [
+                ("mouse", tr!("允许鼠标", "Allow mouse"), grant.mouse),
+                (
+                    "keyboard",
+                    tr!("允许键盘", "Allow keyboard"),
+                    grant.keyboard,
+                ),
+            ] {
+                device.append(&CheckMenuItem::with_id(
+                    app,
+                    format!("host_input:{kind}:{}", controller.session_id),
+                    title,
+                    true,
+                    checked,
+                    None::<&str>,
+                )?)?;
+            }
+            menu.append(&device)?;
+        }
+    }
     if controllers > 0 {
         menu.append(&label(app, format!("● {}", controlled_by(st)))?)?;
     }
@@ -233,7 +271,11 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
     }
     menu.append(&item(app, "open", tr!("打开 Airhand", "Open Airhand"))?)?;
     if host_known(st) && st.host.server == ServerState::Connected && st.host.code.is_some() {
-        menu.append(&item(app, "copy_code", tr!("复制控制码", "Copy control code"))?)?;
+        menu.append(&item(
+            app,
+            "copy_code",
+            tr!("复制控制码", "Copy control code"),
+        )?)?;
     }
     if controllers > 0 {
         menu.append(&item(
@@ -386,10 +428,7 @@ fn update_item(app: &AppHandle, menu: &Menu<Wry>, u: &UpdateStatus) -> tauri::Re
         }
         UpdateState::Installing { release } => {
             let v = &release.version;
-            menu.append(&label(
-                app,
-                tr!("正在安装 v{v}…", "Installing v{v}…"),
-            )?)?;
+            menu.append(&label(app, tr!("正在安装 v{v}…", "Installing v{v}…"))?)?;
         }
         UpdateState::Failed {
             problem,

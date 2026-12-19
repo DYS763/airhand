@@ -604,6 +604,7 @@ class RemoteSession(
                     actions = e.optJSONArray("actions").strings().mapNotNull { SystemAction.fromWire(it) },
                 )
                 hello.value = h
+                updateDisplays(h.displays, h.current)
                 if (h.platform == OsKind.IOS) applyAccess(Access(true, locked = true))
                 onHello()
                 if (h.hostname.isNotBlank() && saved?.alias.isNullOrBlank()) hostName.value = h.hostname
@@ -708,13 +709,8 @@ class RemoteSession(
                     }
                 }
             }
-            "viewOnly" -> if (os == OsKind.WINDOWS) synchronized(viewingLock) {
-                val enabled = e.optBoolean("enabled")
-                val mode = _viewing.value
-                _viewing.value = mode.confirmed(enabled)
-                if (mode.pending == null || mode.pending == enabled) viewingWanted = enabled
-            }
             "inputPermissions" -> synchronized(viewingLock) {
+                sender.discard()
                 val mouse = e.optBoolean("mouse", true)
                 val keyboard = e.optBoolean("keyboard", true)
                 _inputAccess.value = _inputAccess.value.copy(hostMouse = mouse, hostKeyboard = keyboard)
@@ -722,17 +718,12 @@ class RemoteSession(
                 if (mode.hostWatching != (!mouse && !keyboard)) {
                     _viewing.value = mode.copy(
                         hostWatching = !mouse && !keyboard,
-                        annotationReady = mode.annotationReady.takeIf { mode.confirmed == true },
                         revision = mode.revision + 1,
                     )
                 }
             }
-            "annotationReady" -> if (os == OsKind.WINDOWS) synchronized(viewingLock) {
-                val available = e.optBoolean("available")
-                val detail = e.optStringOrNull("detail")
-                val disabled = detail == "disabledByHost"
-                if (detail != null && !disabled) Log.w(TAG, "Windows annotations: $detail")
-                _viewing.value = _viewing.value.availability(available, disabled)
+            "annotation" -> synchronized(viewingLock) {
+                _viewing.value = _viewing.value.capability(e.optInt("generation"), e.optBoolean("overlay"))
             }
             "hostMute" -> {
                 if (viewOnly) return
@@ -793,21 +784,11 @@ class RemoteSession(
         _annotationScreen.value = AnnotationScreen()
     }
 
-    internal fun setViewingOnly(enabled: Boolean): Boolean = synchronized(viewingLock) {
-        val mode = _viewing.value
-        if (viewOnly || _phase.value != Phase.Live || mode.confirmed == null || mode.pending != null) return false
-        if (mode.confirmed == enabled) return true
-        val wanted = viewingWanted
-        viewingWanted = enabled
-        _viewing.value = mode.copy(pending = enabled)
-        if (enabled) {
-            sender.discard()
-            sender.send(listOf(Input.releaseAll()), true)
-        }
-        if (command { Commands.viewOnly(it, enabled) }) return true
-        viewingWanted = wanted
-        _viewing.value = mode
-        false
+    internal fun setInputForwarding(mouse: Boolean, on: Boolean) = synchronized(viewingLock) {
+        sender.discard()
+        sender.send(listOf(Input.releaseAll()), true)
+        _inputAccess.value = if (mouse) _inputAccess.value.copy(mouse = on)
+            else _inputAccess.value.copy(keyboard = on)
     }
 
     internal fun sendAnnotation(revision: Long, display: AnnotationDisplay, op: AnnotationOp): Boolean =
@@ -817,7 +798,7 @@ class RemoteSession(
             if (_phase.value != Phase.Live || !mode.canAnnotate || revision != mode.revision ||
                 screen.switching || display != screen.current || (op.display != null && op.display != display)
             ) return false
-            command { Commands.annotation(it, op) }
+            command { Commands.annotation(it, mode.generation, op) }
         }
 
     /** 新的会话、会话断了：对方还没说它的防窥模式（不显示开关）。要不要开着（[privacyWanted]）留着，重连时告诉对方 */
@@ -1007,6 +988,8 @@ class RemoteSession(
         }
     }
 
+    internal fun requestKeyframe() { command { Commands.keyframe(it) } }
+
     fun setAudio(on: Boolean) {
         audioOn.value = on
         if (on) startAudio() else stopAudio()
@@ -1025,6 +1008,12 @@ class RemoteSession(
     @Synchronized
     private fun applyAccess(next: Access) {
         _access.value = next
+        synchronized(viewingLock) {
+            viewingWanted = next.viewOnly
+            _viewing.value = _viewing.value.confirmed(next.viewOnly).copy(
+                pending = if (next.pending) next.viewOnly else null,
+            )
+        }
         if (next.viewOnly) {
             sender.clear()
             mouseLock.value = false

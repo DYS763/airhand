@@ -33,6 +33,8 @@ services:
       AIRHAND_NAME: ${AIRHAND_NAME:-Airhand Web}
       # 访问密码（浏览器弹出登录框，用户名随意）。留空则任何能访问这个端口的人都能使用控制台
       AIRHAND_WEB_PASSWORD: ${AIRHAND_WEB_PASSWORD:-}
+      # 临时使用。每条网页连接独立身份，不保存配对凭据，禁用远程终端
+      AIRHAND_WEB_TEMPORARY: ${AIRHAND_WEB_TEMPORARY:-0}
       # 自动生成 HTTPS 证书时写入的域名 / IP（逗号分隔）
       AIRHAND_WEB_CERT_NAMES: ${AIRHAND_WEB_CERT_NAMES:-localhost}
       RUST_LOG: info

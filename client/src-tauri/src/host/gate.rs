@@ -15,6 +15,9 @@ use tracing::{info, warn};
 
 use crate::config;
 use crate::status::StatusHub;
+use airhand_proto::session::InputPermissions;
+use std::collections::HashMap;
+use std::sync::Mutex;
 
 static VIEW_ONLY: LazyLock<watch::Sender<bool>> =
     LazyLock::new(|| watch::Sender::new(config::settings().host_view_only));
@@ -23,6 +26,28 @@ pub struct DesktopGate {
     identity: Identity,
     pairing: Pairing,
     hub: StatusHub,
+    policy: watch::Sender<Policies>,
+    policy_updates: Mutex<()>,
+}
+
+#[derive(Default)]
+pub(super) struct Policies {
+    inputs: HashMap<PublicKey, InputPermissions>,
+    pub annotations_disabled: bool,
+}
+
+impl Policies {
+    pub fn input(&self, key: &PublicKey) -> InputPermissions {
+        self.inputs.get(key).copied().unwrap_or_default()
+    }
+}
+
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum InputSetting {
+    Mouse,
+    Keyboard,
+    ViewOnly,
 }
 
 /// 配对状态写进 config.toml，托盘里显示配对码、暂停了没有、配对过几个
@@ -54,6 +79,9 @@ impl DesktopGate {
     /// 读出 config.toml 里的身份、配对码、配对过的控制端；没有的生成并保存（写不进去的只在这次运行里有效）
     pub fn load(hub: StatusHub) -> Arc<Self> {
         hub.send_modify(|s| s.host.view_only = Some(*VIEW_ONLY.borrow()));
+        hub.send_modify(|s| {
+            s.host.annotations_disabled = Some(config::settings().annotations_disabled)
+        });
         let saved = config::host_security();
         let identity = match saved.key {
             Some(k) => Identity::from_private(k),
@@ -76,6 +104,12 @@ impl DesktopGate {
             identity,
             pairing,
             hub,
+            policy: watch::channel(Policies {
+                annotations_disabled: config::settings().annotations_disabled,
+                ..Default::default()
+            })
+            .0,
+            policy_updates: Mutex::new(()),
         })
     }
 
@@ -109,6 +143,61 @@ impl DesktopGate {
             .send_modify(|s| s.host.view_only = Some(*VIEW_ONLY.borrow()));
     }
 
+    pub(super) fn policies(&self) -> watch::Receiver<Policies> {
+        self.policy.subscribe()
+    }
+
+    pub fn set_input(&self, session_id: u64, setting: InputSetting, on: bool) {
+        let _update = self.policy_updates.lock().unwrap();
+        let Some(key) = self
+            .hub
+            .borrow()
+            .host
+            .controllers
+            .iter()
+            .find(|c| c.session_id == session_id)
+            .map(|c| c.key)
+        else {
+            return;
+        };
+        let mut input = self.policy.borrow().input(&key);
+        match setting {
+            InputSetting::Mouse => input.mouse = on,
+            InputSetting::Keyboard => input.keyboard = on,
+            InputSetting::ViewOnly => {
+                input = InputPermissions {
+                    mouse: !on,
+                    keyboard: !on,
+                }
+            }
+        }
+        self.policy.send_modify(|p| {
+            if input == InputPermissions::default() {
+                p.inputs.remove(&key);
+            } else {
+                p.inputs.insert(key, input);
+            }
+        });
+        self.hub.send_modify(|s| {
+            for c in s.host.controllers.iter_mut().filter(|c| c.key == key) {
+                c.input = Some(input);
+            }
+        });
+    }
+
+    pub fn set_annotations_disabled(&self, disabled: bool) {
+        let _update = self.policy_updates.lock().unwrap();
+        match config::save_annotations_disabled(disabled) {
+            Ok(()) => {
+                self.policy
+                    .send_modify(|p| p.annotations_disabled = disabled);
+                self.hub
+                    .send_modify(|s| s.host.annotations_disabled = Some(disabled));
+            }
+            Err(e) => warn!("can't save annotation settings: {e:#}"),
+        }
+    }
+
     pub fn mode_changed(&self, session_id: u64, view_only: bool) {
         self.hub.send_modify(|s| {
             if let Some(c) = s
@@ -124,9 +213,13 @@ impl DesktopGate {
 
     /// 会话已经通过认证并开始：只显示加密握手中确认过的名称。服务器的 Incoming 不发布到列表。
     pub fn admitted(&self, session_id: u64, ip: std::net::IpAddr, a: &Admitted) {
+        let _update = self.policy_updates.lock().unwrap();
+        let input = self.policy.borrow().input(&a.key);
         self.hub.send_modify(|s| {
             s.host.controllers.push(crate::status::Controller {
                 session_id,
+                key: a.key,
+                input: Some(input),
                 peer: airhand_proto::signal::Peer {
                     name: a.name.clone(),
                     ip,
@@ -177,6 +270,51 @@ impl Gate for DesktopGate {
 mod tests {
     use super::*;
     use airhand_link::host::pairing::MAX_FAILURES;
+
+    #[test]
+    fn controller_permissions_are_shared_only_by_the_same_identity() {
+        let hub = crate::status::new_hub();
+        let gate = DesktopGate::load(hub.clone());
+        let controller = |session_id, key| crate::status::Controller {
+            session_id,
+            key,
+            input: Some(InputPermissions::default()),
+            peer: airhand_proto::signal::Peer {
+                name: "test".into(),
+                ip: std::net::Ipv4Addr::LOCALHOST.into(),
+            },
+            safety: None,
+            terminal: false,
+            application: false,
+            extension: false,
+            view_only: false,
+        };
+        hub.send_modify(|s| {
+            s.host.controllers = vec![
+                controller(1, [1; 32]),
+                controller(2, [1; 32]),
+                controller(3, [2; 32]),
+            ]
+        });
+        gate.set_input(1, InputSetting::Mouse, false);
+        assert!(!gate.policies().borrow().input(&[1; 32]).mouse);
+        assert!(gate.policies().borrow().input(&[1; 32]).keyboard);
+        assert!(gate.policies().borrow().input(&[2; 32]).mouse);
+        assert!(!hub.borrow().host.controllers[1].input.unwrap().mouse);
+        gate.set_input(2, InputSetting::Keyboard, false);
+        assert_eq!(
+            gate.policies().borrow().input(&[1; 32]),
+            InputPermissions {
+                mouse: false,
+                keyboard: false
+            }
+        );
+        gate.set_input(1, InputSetting::ViewOnly, false);
+        assert_eq!(
+            gate.policies().borrow().input(&[1; 32]),
+            InputPermissions::default()
+        );
+    }
 
     /// 名额被占满时，真的握手也被拒绝，控制端不会出现在托盘的列表里；名额放掉之后暂停配对，托盘里看得到
     #[tokio::test]

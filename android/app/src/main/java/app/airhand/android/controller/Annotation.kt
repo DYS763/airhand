@@ -28,7 +28,7 @@ internal sealed interface AnnotationOp {
     ) : AnnotationOp
 
     data class Undo(override val display: AnnotationDisplay, val id: Int) : AnnotationOp
-    data object Clear : AnnotationOp { override val display = null }
+    data class Clear(val through: Int) : AnnotationOp { override val display = null }
 }
 
 internal data class ViewingMode(
@@ -38,10 +38,20 @@ internal data class ViewingMode(
     val annotationsDisabledByHost: Boolean = false,
     val hostWatching: Boolean = false,
     val revision: Long = 0,
+    val generation: Int = 0,
 ) {
     val inputBlocked get() = confirmed == true || pending == true
     val annotationMode get() = confirmed == true || hostWatching
-    val canAnnotate get() = annotationMode && pending == null && annotationReady == true
+    val canAnnotate get() = annotationMode && pending == null && annotationReady == true && generation > 0
+
+    fun capability(generation: Int, overlay: Boolean): ViewingMode {
+        val available = generation > 0 && overlay
+        return copy(
+            generation = generation,
+            annotationReady = available,
+            revision = if (generation != this.generation || available != annotationReady) revision + 1 else revision,
+        )
+    }
 
     fun confirmed(enabled: Boolean) = copy(
         confirmed = enabled,

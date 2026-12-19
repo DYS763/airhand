@@ -253,7 +253,13 @@ fn virtual_display_is_independent_of_stream_settings() {
 
 #[test]
 fn screen_annotations() {
-    golden(HostMsg::Annotation { generation: 7 }, "82181b8107");
+    golden(
+        HostMsg::Annotation {
+            generation: 7,
+            overlay: false,
+        },
+        "82181b8207f4",
+    );
     let annotate = |action| ControllerMsg::Annotate {
         generation: 7,
         action,

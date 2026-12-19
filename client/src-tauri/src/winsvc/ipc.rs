@@ -132,6 +132,14 @@ pub enum ToAgent {
     SetRemoteTerminal {
         on: bool,
     },
+    SetInput {
+        session_id: u64,
+        setting: crate::host::gate::InputSetting,
+        on: bool,
+    },
+    SetAnnotationsDisabled {
+        disabled: bool,
+    },
     SetViewOnly {
         on: bool,
     },
@@ -440,12 +448,21 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) -> Option<FromAgen
             let hub = hub.clone();
             let _ = tokio::task::spawn_blocking(move || {
                 crate::host::change_audio_exclusions(&hub, add, remove)
-            }).await;
+            })
+            .await;
         }
         ToAgent::SetLockOnEnd { on } => {
             let hub = hub.clone();
             let _ =
                 tokio::task::spawn_blocking(move || crate::host::set_lock_on_end(&hub, on)).await;
+        }
+        ToAgent::SetInput {
+            session_id,
+            setting,
+            on,
+        } => agent.gate.set_input(session_id, setting, on),
+        ToAgent::SetAnnotationsDisabled { disabled } => {
+            agent.gate.set_annotations_disabled(disabled)
         }
         ToAgent::SetViewOnly { on } => {
             let gate = agent.gate.clone();

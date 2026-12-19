@@ -357,10 +357,14 @@ pub enum HostMsg {
         state: CameraState,
     },
     /// 屏幕标注：非零是当前桌面布局的代号。切屏、权限变化时清除旧笔迹；0 撤回能力。
+    #[n(28)]
+    InputPermissions(#[n(0)] InputPermissions),
     #[n(27)]
     Annotation {
         #[n(0)]
         generation: u32,
+        #[cbor(n(1), default)]
+        overlay: bool,
     },
 }
 
@@ -666,6 +670,7 @@ impl HostMsg {
             | HostMsg::Annotation { .. }
             | HostMsg::Privacy { .. }
             | HostMsg::HostMute { .. }
+            | HostMsg::InputPermissions(_)
             | HostMsg::ViewOnly { .. }
             | HostMsg::VirtualDisplay(_)
             | HostMsg::Extension { .. }
@@ -1002,6 +1007,12 @@ pub enum Annotation {
     Undo,
     #[n(2)]
     Clear,
+    /// DYS overlay operations, offered explicitly by the host.
+    #[n(3)]
+    Overlay {
+        #[n(0)]
+        op: OverlayAnnotation,
+    },
 }
 
 impl Annotation {
@@ -1016,6 +1027,7 @@ impl Annotation {
                 *color <= 0xffffff && (1..=32).contains(width) && (2..=2048).contains(&points.len())
             }
             Self::Undo | Self::Clear => true,
+            Self::Overlay { op } => op.valid(),
         }
     }
 }
@@ -1153,7 +1165,14 @@ impl ControllerMsg {
         match self {
             Self::Files(Some(m)) => m.lane(),
             Self::Files(None) => SessionLane::Control,
-            Self::Clipboard { .. } => SessionLane::Bulk,
+            Self::Clipboard { .. }
+            | Self::Annotate {
+                action:
+                    Annotation::Overlay {
+                        op: OverlayAnnotation::Image { data: Some(_), .. },
+                    },
+                ..
+            } => SessionLane::Bulk,
             Self::Input { .. }
             | Self::Settings(_)
             | Self::RequestKeyframe { .. }
@@ -1992,5 +2011,164 @@ mod tests {
             serde_json::from_value::<StreamView>(json!({ "display": 2 })).unwrap(),
             StreamView::display(2)
         );
+    }
+}
+
+pub const ANNOTATION_SCALE: u16 = 10_000;
+pub const DEFAULT_ANNOTATION_COLOR: u32 = 0xffdf40;
+pub const MAX_ANNOTATION_POINTS: usize = 2048;
+pub const MAX_ANNOTATIONS_PER_DISPLAY: usize = 64;
+/// PNG, APNG, WebP or GIF bytes before Base64 encoding.
+pub const MAX_ANNOTATION_IMAGE_BYTES: usize = 8 * 1024 * 1024;
+pub const MAX_ANNOTATION_BASE64: usize = MAX_ANNOTATION_IMAGE_BYTES.div_ceil(3) * 4;
+
+#[derive(Encode, Decode, Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum OverlayAnnotation {
+    #[n(0)]
+    Pen {
+        #[n(0)]
+        display: String,
+        #[n(1)]
+        id: u32,
+        #[n(2)]
+        points: Vec<[u16; 2]>,
+        /// 24 位 RGB。旧版笔迹省略此字段，使用默认的黄色。
+        #[n(3)]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        color: Option<u32>,
+    },
+    #[n(1)]
+    Text {
+        #[n(0)]
+        display: String,
+        #[n(1)]
+        id: u32,
+        #[n(2)]
+        at: [u16; 2],
+        #[n(3)]
+        text: String,
+    },
+    /// An image pasted on top of the remote desktop. `data` is present when
+    /// the image is first created and omitted for transform-only updates.
+    #[n(4)]
+    Image {
+        #[n(0)]
+        display: String,
+        #[n(1)]
+        id: u32,
+        #[n(2)]
+        data: Option<String>,
+        #[n(3)]
+        at: [u16; 2],
+        #[n(4)]
+        size: [u16; 2],
+        #[n(5)]
+        rotation: i16,
+    },
+    #[n(2)]
+    Undo {
+        #[n(0)]
+        display: String,
+        #[n(1)]
+        id: u32,
+    },
+    #[n(3)]
+    Clear {
+        #[n(0)]
+        through: u32,
+    },
+}
+
+impl OverlayAnnotation {
+    pub fn display(&self) -> Option<&str> {
+        match self {
+            Self::Pen { display, .. }
+            | Self::Text { display, .. }
+            | Self::Image { display, .. }
+            | Self::Undo { display, .. } => Some(display),
+            Self::Clear { .. } => None,
+        }
+    }
+
+    pub fn valid(&self) -> bool {
+        let valid_point = |p: &[u16; 2]| p.iter().all(|&value| value <= ANNOTATION_SCALE);
+        if self
+            .display()
+            .is_some_and(|name| name.is_empty() || name.len() > 128)
+        {
+            return false;
+        }
+        match self {
+            Self::Pen {
+                id, points, color, ..
+            } => {
+                *id != 0
+                    && (1..=64).contains(&points.len())
+                    && points.iter().all(valid_point)
+                    && color.is_none_or(|rgb| rgb <= 0xff_ffff)
+            }
+            Self::Text { id, at, text, .. } => {
+                *id != 0
+                    && valid_point(at)
+                    && !text.trim().is_empty()
+                    && text.encode_utf16().count() <= 200
+                    && !text.chars().any(char::is_control)
+            }
+            Self::Image {
+                id,
+                data,
+                at,
+                size,
+                rotation,
+                ..
+            } => {
+                *id != 0
+                    && data
+                        .as_ref()
+                        .is_none_or(|v| !v.is_empty() && v.len() <= MAX_ANNOTATION_BASE64)
+                    && valid_point(at)
+                    && size.iter().all(|&value| value > 0)
+                    && size.iter().all(|&value| value <= ANNOTATION_SCALE)
+                    && (-18000..=18000).contains(rotation)
+            }
+            Self::Undo { id, .. } => *id != 0,
+            Self::Clear { .. } => true,
+        }
+    }
+}
+
+#[derive(Encode, Decode, Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InputPermissions {
+    #[n(0)]
+    pub mouse: bool,
+    #[n(1)]
+    pub keyboard: bool,
+}
+
+impl Default for InputPermissions {
+    fn default() -> Self {
+        Self {
+            mouse: true,
+            keyboard: true,
+        }
+    }
+}
+
+impl InputPermissions {
+    pub fn allows(self, event: &InputEvent) -> bool {
+        match event {
+            InputEvent::MouseMove { .. }
+            | InputEvent::MouseDelta { .. }
+            | InputEvent::MouseButton { .. }
+            | InputEvent::Wheel { .. }
+            | InputEvent::Touch { .. } => self.mouse,
+            InputEvent::Key { .. } | InputEvent::Text { .. } | InputEvent::System { .. } => {
+                self.keyboard
+            }
+            // 手柄有单独的控制端开关，不受鼠标和键盘权限影响。
+            InputEvent::Gamepad { .. } | InputEvent::GamepadRemoved { .. } => true,
+            InputEvent::ReleaseAll => true,
+        }
     }
 }

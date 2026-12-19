@@ -63,6 +63,8 @@ pub struct HostStatus {
     pub remote_terminal: Option<bool>,
     #[serde(default)]
     pub view_only: Option<bool>,
+    #[serde(default)]
+    pub annotations_disabled: Option<bool>,
     /// 本机仍在运行的终端（包含没有控制端连着的）。不包含输出和接回凭证。
     #[serde(default)]
     pub terminals: Vec<LocalTerm>,
@@ -108,6 +110,7 @@ impl Default for HostStatus {
             prevent_sleep: None,
             remote_terminal: None,
             view_only: None,
+            annotations_disabled: None,
             terminals: Vec::new(),
             usb_keyboard_mouse: None,
             virtual_display_gpu: None,
@@ -132,6 +135,10 @@ pub struct ServiceStatus {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Controller {
+    #[serde(default)]
+    pub key: [u8; 32],
+    #[serde(default)]
+    pub input: Option<airhand_proto::session::InputPermissions>,
     pub session_id: u64,
     pub peer: Peer,
     /// 端到端握手之后才有：安全码（控制端显示的是同一个，见 `airhand_proto::handshake`）
@@ -179,6 +186,7 @@ pub struct HostView {
     pub lock_on_end: Option<bool>,
     pub remote_terminal: Option<bool>,
     pub view_only: Option<bool>,
+    pub annotations_disabled: Option<bool>,
     #[cfg(target_os = "linux")]
     pub wayland_mode: Option<crate::config::wayland::Mode>,
     pub terminals: Vec<LocalTerm>,
@@ -203,6 +211,7 @@ pub struct HostView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ControllerView {
+    pub input: Option<airhand_proto::session::InputPermissions>,
     pub id: u64,
     pub name: String,
     pub ip: String,
@@ -276,6 +285,7 @@ impl HostView {
                 .iter()
                 .map(|c| ControllerView {
                     id: c.session_id,
+                    input: c.input,
                     name: c.peer.name.clone(),
                     ip: c.peer.ip.to_string(),
                     safety: c.safety.clone(),
@@ -289,6 +299,7 @@ impl HostView {
             lock_on_end: h.lock_on_end,
             remote_terminal: h.remote_terminal,
             view_only: h.view_only,
+            annotations_disabled: h.annotations_disabled,
             #[cfg(target_os = "linux")]
             wayland_mode: (hosting && crate::host::wayland::active())
                 .then(crate::config::wayland::current),

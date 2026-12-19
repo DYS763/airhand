@@ -999,6 +999,16 @@ impl ControllerService {
     fn send(&self, sid: u32, msg: ControllerMsg) -> Result<(), Problem> {
         let sessions = self.inner.sessions.lock().unwrap();
         let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
+        if msg.lane() == airhand_proto::SessionLane::Bulk {
+            let bytes = framing::encode_with_spare(&msg, SEAL_OVERHEAD);
+            if bytes.len() - framing::PREFIX + SEAL_OVERHEAD > airhand_proto::MAX_BULK_MSG {
+                return Err(Problem::failed("annotation image exceeds bulk limit"));
+            }
+            return s
+                .bulk
+                .try_send(Bytes::from(bytes))
+                .map_err(|_| Problem::failed("bulk queue is full"));
+        }
         s.tx.send(msg)
     }
 

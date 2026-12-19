@@ -31,7 +31,6 @@ internal class SessionPen(
         if (reset) {
             this.revision = revision
             history.clear()
-            nextId = 0
         }
         history.keys.retainAll(displays)
         this.display = display
@@ -95,7 +94,7 @@ internal class SessionPen(
     fun clear() {
         finish()
         val target = display ?: return
-        if (!hasMarks || !send(revision, target, AnnotationOp.Clear)) return
+        if (!hasMarks || !send(revision, target, AnnotationOp.Clear(nextId))) return
         history.clear()
         changed()
     }

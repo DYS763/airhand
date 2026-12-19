@@ -188,6 +188,17 @@ fun PhoneSession(
     val extension = extendedDisplay?.state
     val phase by session.phase.collectAsState()
     val access by session.access.collectAsState()
+    val inputAccess by session.inputAccess.collectAsState()
+    val viewing by session.viewing.collectAsState()
+    val annotationScreen by session.annotationScreen.collectAsState()
+    DisposableEffect(session, view) {
+        view.sendAnnotation = session::sendAnnotation
+        onDispose { view.sendAnnotation = null }
+    }
+    LaunchedEffect(viewing, annotationScreen, phase) {
+        if (view.configureViewing(viewing, annotationScreen, phase == RemoteSession.Phase.Live))
+            session.requestKeyframe()
+    }
     // 连上之后以对方报告的平台为准
     val os = hello?.platform?.takeIf { it != OsKind.UNKNOWN } ?: OsKind.of(hostOs)
     val touch = hello?.touch == true
@@ -277,8 +288,8 @@ fun PhoneSession(
     var imeWasVisible by remember { mutableStateOf(false) }
     val hasShortcuts = ShortcutDefaults.supports(os)
     val shortcutPanel = hasShortcuts && keyboardOpen.value && shortcutsOpen
-    LaunchedEffect(keyboardOpen.value, shortcutPanel) {
-        if (keyboardOpen.value && !shortcutPanel) view.showKeyboard() else view.hideKeyboard()
+    LaunchedEffect(keyboardOpen.value, shortcutPanel, inputAccess.effectiveKeyboard) {
+        if (keyboardOpen.value && inputAccess.effectiveKeyboard && !shortcutPanel) view.showKeyboard() else view.hideKeyboard()
     }
     LaunchedEffect(imeVisible) {
         // 换成快捷键面板时系统键盘是我们收起来的，不算关键盘
@@ -286,7 +297,7 @@ fun PhoneSession(
         imeWasVisible = imeVisible
     }
     // 特殊键那一排：控制电脑时键盘一打开就有（换成快捷键面板、接着实体键盘没弹出系统键盘时也在），控制手机时跟着系统键盘
-    val inputBar = !access.viewOnly && (if (hasShortcuts) keyboardOpen.value else imeVisible)
+    val inputBar = !access.viewOnly && inputAccess.effectiveKeyboard && (if (hasShortcuts) keyboardOpen.value else imeVisible)
 
     BackHandler(enabled = !menu && editor == null) { confirmExit = true }
     // 系统键盘没弹出来（快捷键面板、实体键盘）时返回键关掉键盘；弹出来时返回键是系统键盘自己收
@@ -325,6 +336,9 @@ fun PhoneSession(
 
         // 游戏按键：连上了、没盖住、没开键盘（键盘会挡住）、没在编辑时才显示；收起、换方案都先松开按着的键
         val live = phase == RemoteSession.Phase.Live && video != null
+        if (live && !covered && !menu && viewing.canAnnotate && editor == null && !inputBar) {
+            PenToolbar(view, Modifier.align(Alignment.BottomCenter).padding(bottom = 24.dp))
+        }
         val showGame = gameOn && live && !covered && !inputBar && editor == null
         val showGameTips = showGame && GAME_TIPS !in settings.tipsSeen
         LaunchedEffect(showGame, gameLayout) { view.setGame(if (showGame) gameLayout else null) }
@@ -1080,6 +1094,13 @@ private fun MouseTouchCategoryPage(
     settings: Settings,
     onUpdate: ((Settings) -> Settings) -> Unit,
 ) {
+
+    val inputAccess by session.inputAccess.collectAsState()
+    ToggleRow(
+        title = stringResource(R.string.forward_mouse),
+        desc = stringResource(if (inputAccess.hostMouse) R.string.forward_mouse_desc else R.string.input_denied_by_host),
+        checked = inputAccess.mouse,
+    ) { session.setInputForwarding(mouse = true, on = it) }
     val mouseLock by session.mouseLock.collectAsState()
     val lockable = os != OsKind.ANDROID && os != OsKind.IOS
 
@@ -1161,6 +1182,13 @@ private fun KeyboardCategoryPage(
     onSendCombo: (List<String>) -> Unit,
     onSendAction: (SystemAction) -> Unit,
 ) {
+
+    val inputAccess by session.inputAccess.collectAsState()
+    ToggleRow(
+        title = stringResource(R.string.forward_keyboard),
+        desc = stringResource(if (inputAccess.hostKeyboard) R.string.forward_keyboard_desc else R.string.input_denied_by_host),
+        checked = inputAccess.keyboard,
+    ) { session.setInputForwarding(mouse = false, on = it) }
     ToggleRow(
         title = stringResource(R.string.double_tap_keyboard),
         desc = stringResource(R.string.double_tap_keyboard_desc),

@@ -87,6 +87,7 @@ impl Place {
             | HostMsg::Camera { .. }
             | HostMsg::Annotation { .. }
             | HostMsg::HostMute { .. }
+            | HostMsg::InputPermissions(_)
             | HostMsg::ViewOnly { .. }
             | HostMsg::VirtualDisplay(_)
             | HostMsg::Privacy { .. }
@@ -548,7 +549,7 @@ mod tests {
         }
         assert_eq!(tx.send(&image(1)), Err(SendError::Full));
         drain(&mut bulk);
-        let huge = Outbox::encode(&clipboard(BULK_BYTES + 1));
+        let huge = Outbox::encode(&clipboard(airhand_proto::MAX_BULK_MSG + 1));
         assert_eq!(tx.send_encoded(huge), Err(SendError::TooLarge));
         assert!(bulk.try_recv().is_none());
         let mut h = hello("large");

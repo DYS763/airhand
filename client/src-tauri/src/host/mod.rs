@@ -2,6 +2,8 @@
 
 mod annotation;
 #[cfg(windows)]
+mod annotations;
+#[cfg(windows)]
 mod application;
 pub(crate) mod audio;
 pub(crate) mod camera;

@@ -495,8 +495,8 @@ test("大图未发完时仍能发送变换，第二张超预算只拒绝本次�
   const ws = w.sockets[0];
   ws.readyState = 1;
   const op = { type: "image", id: 3, display: "main", at: [5000, 5000], size: [1100, 2200], rotation: 0 };
-  const command = { cmd: "annotation", sid: 5, bounds: [0, 0, 1920, 1080], op };
-  const image = { ...command, op: { ...op, data: "A".repeat(Math.ceil(8 * 1024 * 1024 / 3) * 4 - 1) + "=" } };
+  const command = { cmd: "annotate", sid: 5, generation: 1, action: { type: "overlay", op } };
+  const image = { ...command, action: { type: "overlay", op: { ...op, data: "A".repeat(Math.ceil(8 * 1024 * 1024 / 3) * 4 - 1) + "=" } } };
   const first = h.link.command(image);
   const request = h.posted.at(-1);
   w.toWorker(request);

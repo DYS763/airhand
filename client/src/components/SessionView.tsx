@@ -13,7 +13,7 @@ import { watchLocalScreen } from "../lib/local-screen";
 import { ORIENTATIONS } from "../lib/connection-form";
 import { api, MOUSE_MODES, type MouseMode, type Platform } from "../lib/api";
 import { type MsgKey, t, useT } from "../lib/i18n";
-import { LocalFiles } from "../lib/files";
+import { LocalFiles, saveBlob } from "../lib/files";
 import { gamepads } from "../lib/gamepad";
 import { OS } from "../lib/platform";
 import { errorText, gamepadHint, noticeText, sessionStateText } from "../lib/messages";
@@ -58,6 +58,7 @@ import { QualityPanel, fmtKbps } from "./QualityPanel";
 import { VirtualDisplayPanel } from "./VirtualDisplayPanel";
 import { ExtensionPositionPicker } from "./ExtensionPositionPicker";
 import { ApplicationPicker, ApplicationStatus, DetachedApplication } from "./ApplicationPanel";
+import { AnnotationTools } from "./AnnotationTools";
 import { AnnotationPanel, AnnotationToggle } from "./Annotation";
 
 /** 把会话的 canvas 挂到当前位置（同一时刻只会挂在一个地方） */
@@ -616,6 +617,18 @@ export function SessionView({ s }: { s: RemoteSession }) {
                     onChange={(e) => s.setAudioEnabled(e.target.checked)}
                   />
                 </label>
+                <label className="dd-item audio-volume">
+                  <span>{t("session.volume")}</span>
+                  <input
+                    type="range" min={0} max={100} step={1}
+                    aria-label={t("session.volume")}
+                    aria-valuetext={`${Math.round(s.audioVolume * 100)}%`}
+                    value={Math.round(s.audioVolume * 100)}
+                    disabled={!s.audioEnabled}
+                    onChange={(e) => s.setAudioVolume(e.target.valueAsNumber / 100)}
+                  />
+                  <span>{Math.round(s.audioVolume * 100)}%</span>
+                </label>
                 {s.hostMute !== null && (
                   <label className="dd-item toggle" htmlFor={hostMuteId}>
                     <span>
@@ -811,6 +824,11 @@ export function SessionView({ s }: { s: RemoteSession }) {
             {menu === "scale" && <ScaleMenu s={s} onClose={closeMenu} />}
           </div>}
           <FullscreenControls fullscreen={immersive} target={s} onToggle={fullscreen} />
+          {api.kind === "desktop" && OS === "win" && <button
+            type="button" className="tb-btn" title={t("session.exportDiagnostics")}
+            onClick={() => saveBlob(new Blob([s.diagnosticLog()], { type: "text/plain;charset=utf-8" }),
+              `Airhand-DYS-session-${new Date().toISOString().replace(/[:.]/g, "-")}.log`)}
+          >{t("session.exportDiagnostics")}</button>}
           <span className="tb-sep" />
           <button
             className="tb-btn icon danger"
@@ -827,7 +845,13 @@ export function SessionView({ s }: { s: RemoteSession }) {
         className={`stage ${dropping ? "dropping" : ""}`}
         // 拖到画面上的文件（文件夹也行）：放进对方的剪贴板，在对方那里粘贴（见 files.ts）。桌面版的窗口里拖放由 Tauri 接管
         onDragOver={(e) => {
-          if (api.kind !== "web" || !live || !e.dataTransfer.types.includes("Files")) return;
+          if (!live || !e.dataTransfer.types.includes("Files")) return;
+          if (s.annotating && s.annotationOverlay) {
+            e.preventDefault();
+            e.dataTransfer.dropEffect = "copy";
+            return;
+          }
+          if (api.kind !== "web") return;
           e.preventDefault();
           if (!s.clipboardSync) {
             e.dataTransfer.dropEffect = "none";
@@ -840,7 +864,15 @@ export function SessionView({ s }: { s: RemoteSession }) {
           if (e.currentTarget === e.target) setDropping(false);
         }}
         onDrop={(e) => {
-          if (api.kind !== "web" || !live) return;
+          if (!live) return;
+          if (s.annotating && s.annotationOverlay) {
+            e.preventDefault();
+            setDropping(false);
+            const file = e.dataTransfer.files[0];
+            if (file) void s.addOverlayImage(file).then(result => setToast(t(result === "preview" ? "session.animationPreview" : result ? "session.imageAdded" : "session.imageFailed")));
+            return;
+          }
+          if (api.kind !== "web") return;
           e.preventDefault();
           setDropping(false);
           if (!s.clipboardSync) return;
@@ -857,7 +889,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
             </>
           )
         )}
-        {live && s.annotating && <AnnotationPanel s={s} screen={s.screen} />}
+        {live && s.annotating && (s.annotationOverlay ? <AnnotationTools session={s} /> : <AnnotationPanel s={s} screen={s.screen} />)}
         {dropping && <div className="drop-hint">{t("session.dropFiles")}</div>}
 
         {!live && <SessionOverlay key={s.state} s={s} />}
@@ -958,6 +990,11 @@ function MouseMenu({ s, onClose }: { s: RemoteSession; onClose: () => void }) {
         />
       </label>
       <div className="dd-sep" />
+      {(["mouse", "keyboard"] as const).map((kind) => <label key={kind} className="dd-item toggle">
+        <span>{t(kind === "mouse" ? "session.forwardMouse" : "session.forwardKeyboard")}</span>
+        <input type="checkbox" className="switch" checked={s.localInput[kind]}
+          disabled={!s.hostInput[kind]} onChange={(e) => s.setLocalInput(kind, e.target.checked)} />
+      </label>)}
       <div className="dd-foot muted small">{t("mouse.footer")}</div>
     </Dropdown>
   );

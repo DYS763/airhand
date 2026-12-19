@@ -67,3 +67,10 @@ TLS to the relay ends at the relay, so sessions get a second, end-to-end layer (
 ## Web console
 
 - The WebSocket only accepts pages from the same site (so other websites can't connect through your browser); an access password can be set (HTTP Basic login, then an HttpOnly, SameSite=Strict cookie; wrong passwords are answered with a delay); use HTTPS from other computers. The web console sees the picture too, so run it on a machine you trust. Everyone using it reaches the relay from that machine's IP, so they share the brute-force allowance
+
+
+### DYS temporary web access
+
+With `AIRHAND_WEB_TEMPORARY=1`, each WebSocket uses a separate temporary controller identity. The service does not load or save the shared identity, and rejects remote terminal access on the server. Device and pairing credentials remain in page memory. Refreshing, closing, or reconnecting the console requires pairing again. The default private mode continues to share its persistent identity, so the shared-trust warnings above still apply.
+
+Temporary mode does not erase the system clipboard, downloads, site login credentials, or public pairing records on the host, and does not terminate applications launched through remote desktop. Public deployments still need HTTPS, access controls, and resource limits.

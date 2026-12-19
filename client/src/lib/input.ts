@@ -113,8 +113,30 @@ export class RemoteInput {
   private send: (events: InputEvent[]) => void;
   private connected: () => boolean;
   private _interactive = false;
-  mouseEnabled = true;
-  keyboardEnabled = true;
+  private _mouseEnabled = true;
+  private _keyboardEnabled = true;
+  get mouseEnabled() { return this._mouseEnabled; }
+  set mouseEnabled(on: boolean) {
+    if (on === this._mouseEnabled) return;
+    this.releaseAll();
+    this._mouseEnabled = on;
+    if (!on) this.unlock();
+  }
+  get keyboardEnabled() { return this._keyboardEnabled; }
+  set keyboardEnabled(on: boolean) {
+    if (on === this._keyboardEnabled) return;
+    this.releaseAll();
+    this._keyboardEnabled = on;
+    if (this.ime) this.ime.field.readOnly = !on || !this._interactive;
+  }
+
+  private allows(event: InputEvent) {
+    switch (event.type) {
+      case "mouseMove": case "mouseDelta": case "mouseButton": case "wheel": case "touch": return this.mouseEnabled;
+      case "key": case "text": case "system": return this.keyboardEnabled;
+      default: return true;
+    }
+  }
   private queue: InputEvent[] = [];
   private timer: ReturnType<typeof setTimeout> | undefined;
   private scheduled = false;
@@ -210,7 +232,7 @@ export class RemoteInput {
     this._interactive = v;
     if (this.ime) {
       if (!v) this.ime.reset();
-      this.ime.field.readOnly = !v;
+      this.ime.field.readOnly = !v || !this.keyboardEnabled;
     }
     if (!v) {
       this.captionPress = null;
@@ -347,6 +369,7 @@ export class RemoteInput {
   enqueue(events: InputEvent[], urgent: boolean) {
     if (!this.connected()) return;
     for (const event of events) {
+      if (!this.allows(event)) continue;
       const last = this.queue[this.queue.length - 1];
       // 连续的绝对移动只留最后一个，连续的相对移动加起来（不越过点击和按键）；同一个手柄连续几个按钮没变的状态只留最后一个
       if (event.type === "mouseMove" && last?.type === "mouseMove") {
@@ -376,7 +399,7 @@ export class RemoteInput {
   private flush() {
     this.scheduled = false;
     clearTimeout(this.timer); this.timer = undefined;
-    const batch = this.queue; this.queue = [];
+    const batch = this.queue.filter((event) => this.allows(event)); this.queue = [];
     if (batch.length && this.connected()) {
       this.lastSent = performance.now();
       this.send(batch);
@@ -478,7 +501,7 @@ export class RemoteInput {
   private onLockChange() {
     this.lockPending = false;
     // 请求发出后才进入标注或仅观看，迟到的锁定也要放开。
-    if (!this._interactive && this.locked) this.unlock();
+    if ((!this._interactive || !this.mouseEnabled) && this.locked) this.unlock();
     this.frac = { x: 0, y: 0 };
     if (!this.locked) {
       // 用户按了 Esc（或者浏览器收回了锁定）：自动锁定到下一次点击之前不再来；游戏模式等用户点画面
@@ -691,7 +714,7 @@ export class RemoteInput {
     on("paste", e => { if (this._interactive && this.keyboardEnabled) this.onPaste?.(e); });
     on("keydown", e => {
       // 本地按下的键可能在恢复控制后才松开（例如 Esc 结束标注）。
-      if (!this._interactive) {
+      if (!this._interactive || !this.keyboardEnabled) {
         this.swallowed.add(physicalCode(e));
         return;
       }

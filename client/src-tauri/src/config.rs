@@ -202,6 +202,7 @@ pub struct Settings {
     pub remote_terminal: bool,
     /// 本机仅允许观看。优先于远程终端等单项授权。
     pub host_view_only: bool,
+    pub annotations_disabled: bool,
     /// 远程终端里跑什么 shell（`terminal_shell`，模板里没有它）：Windows 是一整条命令行（例如
     /// `"C:\Program Files\Git\bin\bash.exe" --login -i`），macOS / Linux 是 shell 的路径。没写：用登录的用户平时用的
     pub terminal_shell: Option<String>,
@@ -252,6 +253,7 @@ impl Default for Settings {
             lock_on_end: false,
             remote_terminal: true,
             host_view_only: false,
+            annotations_disabled: false,
             terminal_shell: None,
             audio_exclusions: Vec::new(),
             prevent_sleep: false,
@@ -407,6 +409,9 @@ fn parse(text: &str) -> Result<Settings> {
     }
     if let Some(v) = doc.get("remote_terminal").and_then(|v| v.as_bool()) {
         s.remote_terminal = v;
+    }
+    if let Some(v) = doc.get("annotations_disabled").and_then(Item::as_bool) {
+        s.annotations_disabled = v;
     }
     if let Some(v) = doc.get("host_view_only").and_then(Item::as_bool) {
         s.host_view_only = v;
@@ -962,6 +967,9 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
     if let Some(on) = old.get("remote_terminal").and_then(Item::as_bool) {
         put_remote_terminal(&mut doc, on);
     }
+    if let Some(on) = old.get("annotations_disabled").and_then(Item::as_bool) {
+        put_annotations_disabled(&mut doc, on);
+    }
     if let Some(on) = old.get("host_view_only").and_then(Item::as_bool) {
         put_host_view_only(&mut doc, on);
     }
@@ -1457,6 +1465,22 @@ fn lock_on_end_note() -> String {
         "# 远程控制结束后锁屏（控制端断开；断线的话等它重连 30 秒），防窥模式也随之退出。在托盘菜单或设置 → 本机里切换时记下\n",
         "# Lock the screen when the remote control ends (the controller disconnects; if it dropped, after 30 seconds for it to reconnect), which also ends privacy mode. Saved when you switch it in the tray menu or Settings → This device\n"
     )
+}
+
+pub fn save_annotations_disabled(on: bool) -> Result<()> {
+    edit(|doc| {
+        put_annotations_disabled(doc, on);
+        Ok(())
+    })
+}
+
+fn put_annotations_disabled(doc: &mut DocumentMut, on: bool) {
+    put_setting(doc, "annotations_disabled", toml_edit::value(on), || {
+        tr!(
+            "# 禁止控制端在本机显示批注和贴图。\n",
+            "# Disable remote annotations and image overlays on this device.\n"
+        )
+    });
 }
 
 pub fn save_host_view_only(on: bool) -> Result<()> {
@@ -2339,6 +2363,18 @@ mod tests {
         put_lock_on_end(&mut doc, true);
         let again = regenerate(Some(&doc.to_string())).unwrap().to_string();
         assert!(parse(&again).unwrap().lock_on_end);
+    }
+
+    #[test]
+    fn annotations_disabled_is_opt_in_and_survives_regeneration() {
+        let mut doc: DocumentMut = template().parse().unwrap();
+        assert!(!parse(&doc.to_string()).unwrap().annotations_disabled);
+        put_annotations_disabled(&mut doc, true);
+        let again = regenerate(Some(&doc.to_string())).unwrap();
+        assert!(parse(&again.to_string()).unwrap().annotations_disabled);
+        put_annotations_disabled(&mut doc, false);
+        let again = regenerate(Some(&doc.to_string())).unwrap();
+        assert!(!parse(&again.to_string()).unwrap().annotations_disabled);
     }
 
     #[test]

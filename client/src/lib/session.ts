@@ -56,6 +56,8 @@ import {
 import { download as downloadFiles, LocalFiles } from "./files";
 import * as media from "./media";
 import { AudioOutput } from "./audio";
+import { SessionAnnotations, type Annotation as OverlayAnnotation, type AnnotationTool } from "./annotations";
+import { prepareImage, initialImageSize } from "./annotation-image";
 import { MicCapture, type MicError } from "./mic";
 import { CameraCapture, type CameraError } from "./camera";
 import { ConnectionAttempt } from "./connection-attempt";
@@ -160,6 +162,14 @@ export class RemoteSession implements GamepadTarget {
   viewOnlyPending = false;
   /** 由被控端确认的本次桌面布局。换屏、失去控制权、重连后旧笔画作废。 */
   annotationGeneration = 0;
+  annotationOverlay = false;
+  annotationSendFailed = false;
+  private readonly annotations = new SessionAnnotations(
+    (op) => this.sendOverlayAnnotation(op),
+    (video, display, x, y) => this.pickAnnotationColor(video, display, x, y),
+  );
+  private nextAnnotationSample = 0;
+  private annotationSample: { request: number; stream: number; display: string; video: HTMLCanvasElement } | null = null;
   annotating = false;
   private resumeClipboard = false;
   get application() { return this.mode === "application"; }
@@ -215,6 +225,9 @@ export class RemoteSession implements GamepadTarget {
   clipboardSync = true;
   /** 播放远程声音（用户开关；实际只在当前查看的会话上播放） */
   audioEnabled: boolean;
+  audioVolume = 1;
+  hostInput = { mouse: true, keyboard: true };
+  localInput = { mouse: true, keyboard: true };
   /** 对方报告本会话的静音请求，null = 还没收到或不支持。和本机播放、标签页前后台无关。 */
   hostMute: boolean | null = null;
   hostMuteFailed = false;
@@ -448,6 +461,7 @@ export class RemoteSession implements GamepadTarget {
     this.view = this.link.view(first, {
       nativeVideo: (generation, status) => this.nativeStatus(generation, status),
       screenOutput: (generation, state) => this.onScreenStatus(generation, state),
+      pixel: (request, color) => this.onAnnotationPixel(request, color),
       size: (stream, w, h, firstSeq) => {
         if (this.application && (firstSeq === undefined || firstSeq !== this.appFirstSeq)) return;
         this.frames[stream] = { w, h };
@@ -531,6 +545,20 @@ export class RemoteSession implements GamepadTarget {
     return [this.input, ...[...this.popouts.values()].map((d) => d.input)];
   }
 
+  private syncInputPermissions() {
+    for (const input of this.inputs) {
+      input.mouseEnabled = this.hostInput.mouse && this.localInput.mouse;
+      input.keyboardEnabled = this.hostInput.keyboard && this.localInput.keyboard;
+    }
+  }
+
+  setLocalInput(kind: "mouse" | "keyboard", on: boolean) {
+    for (const input of this.inputs) input.releaseAll();
+    this.localInput = { ...this.localInput, [kind]: on };
+    this.syncInputPermissions();
+    this.emit();
+  }
+
   // ───────────────────────── 订阅 ─────────────────────────
 
   subscribe = (fn: () => void) => {
@@ -543,6 +571,8 @@ export class RemoteSession implements GamepadTarget {
     // 弹出窗口里的画面：连着的时候就能操作（主窗口的由 CanvasHost 管，见 setInteractive）
     const live = !this.annotating && !this.viewOnly && this.state === "live" && !this.disposed && (!this.application || this.appInteractive);
     for (const d of this.popouts.values()) if (d.input.interactive !== live) d.input.interactive = live;
+    this.syncInputPermissions();
+    this.layoutAnnotations();
     this.version++;
     for (const l of this.listeners) l();
   }
@@ -551,15 +581,20 @@ export class RemoteSession implements GamepadTarget {
 
   /** 建立连接。首次连接失败会抛出错误。 */
   async start(): Promise<void> {
+    this.recordDiagnostic("connecting", { viewOnly: this.viewOnly });
     const gen = this.attempt.begin();
     // 重连后旧连接的事件可能还会到达，按 gen 丢掉（画面、声音由 Worker 按连接分开：新的连接从头开始）
     const onEvent = (ev: SessionEvent) => {
       if (this.attempt.accepts(gen)) this.onEvent(ev);
     };
     this.hostPlatform = null;
+    this.hostInput = { mouse: true, keyboard: true };
+    this.syncInputPermissions();
     this.viewOnlyLocked = null;
     this.viewOnlyPending = false;
     this.annotationGeneration = 0;
+    this.annotationOverlay = false;
+    this.annotations.reset();
     this.annotating = false;
     this.stats = initialStats();
     if (this.application) this.clearApplication();
@@ -627,6 +662,7 @@ export class RemoteSession implements GamepadTarget {
       // A Closed event already decided whether to retry. An old failure must
       // not overwrite that decision, or restart a deliberately declined call.
       if (!this.attempt.accepts(gen) || this.disposed) return;
+      this.recordDiagnostic("connectFailed", { reason: toProblem(e).kind });
       throw e;
     } finally {
       this.attempt.finish(gen);
@@ -796,6 +832,8 @@ export class RemoteSession implements GamepadTarget {
     this.stopNative();
     this.annotating = false;
     this.annotationGeneration = 0;
+    this.annotationOverlay = false;
+    this.annotations.reset();
     this.stopUsbVideo();
     this.syncVirtualDisplay(null);
     this.attempt.invalidate();
@@ -818,7 +856,37 @@ export class RemoteSession implements GamepadTarget {
 
   // ───────────────────────── 事件 ─────────────────────────
 
+  private readonly diagnosticEvents: string[] = [];
+
+  private recordDiagnostic(event: string, fields: Record<string, string | number | boolean | null> = {}) {
+    if (this.diagnosticEvents.length >= 200) this.diagnosticEvents.shift();
+    this.diagnosticEvents.push(JSON.stringify({ time: new Date().toISOString(), event, ...fields }));
+  }
+
+  diagnosticLog(): string {
+    return [...this.diagnosticEvents, JSON.stringify({
+      time: new Date().toISOString(), event: "export",
+      controllerVersion: store.get().app?.version ?? null,
+      hostVersion: this.hostVersion, hostPlatform: this.hostPlatform,
+      state: this.state, viewOnly: this.viewOnly, viewOnlyPending: this.viewOnlyPending,
+      annotationGeneration: this.annotationGeneration, annotationOverlay: this.annotationOverlay,
+      annotationSendFailed: this.annotationSendFailed,
+    })].join("\n") + "\n";
+  }
+
   private onEvent(ev: SessionEvent) {
+    // Only explicit operational fields are recorded. Never serialize whole events,
+    // which may include pairing credentials, clipboard contents or file paths.
+    switch (ev.type) {
+      case "hello": this.recordDiagnostic("connected", { version: ev.version, platform: ev.platform }); break;
+      case "encoder": this.recordDiagnostic("encoder", { codec: ev.codec, width: ev.width, height: ev.height, hardware: ev.hardware }); break;
+      case "annotation": this.recordDiagnostic("annotation", { generation: ev.generation, overlay: ev.overlay === true }); break;
+      case "viewOnly": this.recordDiagnostic("viewOnly", { on: ev.on, locked: ev.locked }); break;
+      case "privacy": this.recordDiagnostic("privacy", { state: ev.state }); break;
+      case "mic": this.recordDiagnostic("mic", { state: ev.state }); break;
+      case "notice": this.recordDiagnostic("notice", { kind: ev.notice.kind }); break;
+      case "closed": this.recordDiagnostic("closed", { reason: ev.reason.kind, retry: ev.retry }); break;
+    }
     switch (ev.type) {
       case "hello":
         this.state = "live";
@@ -876,6 +944,11 @@ export class RemoteSession implements GamepadTarget {
         if ((ev.stream ?? 0) !== 0) return;
         this.encoder = { codec: ev.codec, name: ev.name, hardware: ev.hardware, width: ev.width, height: ev.height };
         break;
+      case "inputPermissions":
+        for (const input of this.inputs) input.releaseAll();
+        this.hostInput = { mouse: ev.mouse, keyboard: ev.keyboard };
+        this.syncInputPermissions();
+        break;
       case "viewOnly":
         if (this.application || this.extension) return;
         this.viewOnlyLocked = ev.locked || this.hostPlatform === "ios";
@@ -883,7 +956,13 @@ export class RemoteSession implements GamepadTarget {
         this.applyViewOnly(ev.on || this.viewOnlyLocked);
         break;
       case "annotation":
-        if (this.mode !== "desktop") return;
+        if (this.mode !== "desktop" && this.mode !== "viewOnly") return;
+        if (this.annotationGeneration !== ev.generation || this.annotationOverlay !== (ev.overlay === true)) {
+          this.annotationSample = null;
+          this.annotations.reset();
+        }
+        this.annotationOverlay = ev.overlay === true;
+        if (this.annotating && this.annotationOverlay) this.annotations.setTool("pen");
         this.annotationGeneration = ev.generation;
         if (!ev.generation) this.setAnnotating(false);
         break;
@@ -999,6 +1078,8 @@ export class RemoteSession implements GamepadTarget {
         if (this.disposed) return;
         this.stopNative(false);
         this.annotationGeneration = 0;
+        this.annotationOverlay = false;
+        this.annotations.reset();
         this.annotating = false;
         this.syncVirtualDisplay(null);
         this.attempt.invalidate();
@@ -1228,10 +1309,20 @@ export class RemoteSession implements GamepadTarget {
    * 拼在一起、整体缩放到显示区域里（screens.ts），每一路在自己那一块里再 1:1 或等比缩放。
    * 放在弹出窗口里的各自在自己的窗口里摆（layoutPopout）。手动切换显示方式时立即更新请求，不等窗口停止缩放。
    */
+  private layoutAnnotations() {
+    for (const [i, video] of this.canvases.entries()) {
+      const display = this.displays[this.shown[i]];
+      if (this.canAnnotate && this.annotationOverlay && this.annotating && display)
+        this.annotations.layout(video, display, this.interactive || this.canvasHome[i] !== null);
+      else this.annotations.remove(video);
+    }
+  }
+
   private layout(now = false) {
     const main = this.layoutMain();
     for (const d of this.popouts.values()) this.layoutPopout(d);
     this.updateNative();
+    this.layoutAnnotations();
     if (!main && !this.popouts.size) return;
     this.applyCursor();
     this.updateView(now);
@@ -1244,7 +1335,7 @@ export class RemoteSession implements GamepadTarget {
     this.nativeAvailable = false;
     if (this.disposed || this.nativeFailures > NATIVE_RETRY_MS.length || this.state !== "live" || this.sid === null ||
         this.mainVideo !== "active" || !this.interactive || !this.hostEl || this.application ||
-        this.syncOn || this.screenEnabled || this.popouts.size || this.streamCount !== 1 ||
+        this.annotating || this.syncOn || this.screenEnabled || this.popouts.size || this.streamCount !== 1 ||
         this.canvasHome[0] || enhance !== "off") return this.stopNative();
     const r = this.canvases[0].getBoundingClientRect();
     const host = this.hostEl.getBoundingClientRect();
@@ -1516,6 +1607,7 @@ export class RemoteSession implements GamepadTarget {
       const home = this.homeOf(displays[i]);
       if (!replace && this.canvases[i] && this.canvasHome[i] === home) continue;
       if (this.application) this.appReady = false;
+      if (this.canvases[i]) this.annotations.remove(this.canvases[i]);
       this.canvases[i]?.remove();
       const c = this.newCanvas(home);
       this.canvases[i] = c;
@@ -1901,6 +1993,12 @@ export class RemoteSession implements GamepadTarget {
     this.audioEnabled = v;
     if (v && this.notice?.kind === "noOpus") this.notice = null;
     this.syncAudio();
+    this.emit();
+  }
+
+  setAudioVolume(v: number) {
+    this.audioVolume = Math.max(0, Math.min(1, Number.isFinite(v) ? v : 1));
+    this.audio.setVolume(this.audioVolume);
     this.emit();
   }
 
@@ -2305,8 +2403,7 @@ export class RemoteSession implements GamepadTarget {
     if (on === this.viewOnly) return;
     this.mode = on ? "viewOnly" : "desktop";
     if (on) {
-      this.annotationGeneration = 0;
-      this.annotating = false;
+      this.setAnnotating(false);
       if (this.cameraEnabled) this.setCameraEnabled(false);
       this.cameraState = this.cameraError = null;
       for (const input of this.inputs) input.reset();
@@ -2436,15 +2533,101 @@ export class RemoteSession implements GamepadTarget {
     this.emit();
   }
 
+  get annotationTool() { return this.annotations.tool; }
+  get annotationColor() { return this.annotations.color; }
+  get annotationPickFailed() { return this.annotations.pickFailed; }
+
+  private async sendOverlayAnnotation(op: OverlayAnnotation) {
+    const sid = this.sid, generation = this.annotationGeneration;
+    if (!this.canAnnotate || !this.annotationOverlay || !this.annotating || sid === null) return false;
+    if ("display" in op && !this.shown.some(i => this.displays[i]?.name === op.display)) return false;
+    try {
+      await api.command({ cmd: "annotate", sid, generation, action: { type: "overlay", op } });
+      const current = this.sid === sid && this.annotationGeneration === generation && this.canAnnotate && this.annotating;
+      if (current && this.annotationSendFailed) { this.annotationSendFailed = false; this.emit(); }
+      return current;
+    } catch {
+      if (this.sid === sid && this.annotationGeneration === generation) { this.recordDiagnostic("annotationSendFailed", { operation: op.type }); this.annotationSendFailed = true; this.emit(); }
+      return false;
+    }
+  }
+
+  setAnnotationTool(tool: AnnotationTool) {
+    if (!this.canAnnotate) return;
+    this.annotationSample = null;
+    this.annotations.setTool(this.annotationTool === tool ? (tool === "pickColor" ? "pen" : null) : tool);
+    this.emit();
+  }
+
+  setAnnotationColor(color: number) {
+    if (!this.canAnnotate) return;
+    this.annotationSample = null;
+    this.annotations.color = color;
+    this.annotations.setTool("pen");
+    this.emit();
+  }
+
+  private pickAnnotationColor(video: HTMLCanvasElement, display: string, x: number, y: number) {
+    if (!this.canAnnotate || this.annotationTool !== "pickColor") return;
+    const stream = this.canvases.indexOf(video);
+    const request = ++this.nextAnnotationSample;
+    this.annotationSample = { request, stream, display, video };
+    this.view.samplePixel(stream, request, x, y);
+  }
+
+  private onAnnotationPixel(request: number, color: number | null) {
+    const sample = this.annotationSample;
+    if (sample?.request !== request) return;
+    this.annotationSample = null;
+    if (!this.canAnnotate || this.annotationTool !== "pickColor"
+      || this.canvases[sample.stream] !== sample.video
+      || this.displays[this.shown[sample.stream]]?.name !== sample.display) return;
+    if (color !== null) {
+      this.setAnnotationColor(color);
+    } else {
+      this.annotations.pickFailed = true;
+      this.emit();
+    }
+  }
+
+  undoAnnotation() {
+    if (this.canAnnotate) this.annotations.undo();
+  }
+
+  clearAnnotations() {
+    if (this.canAnnotate) this.annotations.clear();
+  }
+
+  async addOverlayImage(file: File) {
+    const sid = this.sid, generation = this.annotationGeneration;
+    const display = this.displays[this.shown[0]];
+    if (!this.annotationOverlay || !this.annotating || !this.canAnnotate || sid === null || !display || file.size > 32 * 1024 * 1024) return false;
+    if (!file.type.startsWith("image/") && !/\.(apng|webp)$/i.test(file.name)) return false;
+    const image = await prepareImage(file, true, true).catch(() => null);
+    if (!image || this.sid !== sid || this.annotationGeneration !== generation || !this.annotating || !this.canAnnotate) return false;
+    const current = this.displays[this.shown[0]];
+    if (current?.name !== display.name) return false;
+    const size = initialImageSize(image.width, image.height, current);
+    const accepted = await this.annotations.addImage(display.name, image.data, [5000, 5000], size);
+    return accepted && image.format === "preview" ? "preview" : accepted;
+  }
+
   get canAnnotate() {
-    return this.mode === "desktop" && this.state === "live" && !this.disposed && this.sid !== null
+    return (this.mode === "desktop" || this.mode === "viewOnly") && this.state === "live" && !this.disposed && this.sid !== null
       && this.annotationGeneration > 0 && !this.privacyWanted;
   }
 
   setAnnotating(on: boolean) {
     if (on === this.annotating || (on && !this.canAnnotate)) return;
-    if (!on) this.annotate(this.annotationGeneration, { type: "clear" });
+    if (!on) {
+      if (this.annotationOverlay) this.annotations.clear();
+      else this.annotate(this.annotationGeneration, { type: "clear" });
+      this.annotationSample = null;
+      this.annotations.reset();
+    }
     this.annotating = on;
+    if (on) this.annotationSendFailed = false;
+    if (on && this.annotationOverlay) this.annotations.setTool("pen");
     if (on) {
       // 包括单独打开的显示器。退出指针锁定，释放之前按着的键，不改变保存的鼠标模式。
       for (const input of this.inputs) {
@@ -2455,6 +2638,7 @@ export class RemoteSession implements GamepadTarget {
       this.input.interactive = this.interactive && !this.viewOnly;
     }
     this.syncGamepads();
+    this.updateNative();
     this.emit();
   }
 

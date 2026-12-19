@@ -196,7 +196,11 @@ impl Request {
     fn allowed_for_viewer(&self) -> bool {
         matches!(
             self,
-            Self::Settings(_) | Self::Keyframe(_) | Self::View(_) | Self::Audio(_)
+            Self::Settings(_)
+                | Self::Keyframe(_)
+                | Self::View(_)
+                | Self::Audio(_)
+                | Self::Annotate { .. }
         )
     }
 }
@@ -1001,6 +1005,10 @@ mod tests {
                     privacy: false,
                 }),
                 Call::Confirmed,
+                Call::Request(Request::Annotate {
+                    generation: 1,
+                    action: airhand_proto::session::Annotation::Clear
+                }),
                 Call::Request(Request::View(vec![StreamView::display(1)])),
                 Call::Request(Request::Settings(fast().sanitized())),
                 Call::Request(Request::Audio(false)),

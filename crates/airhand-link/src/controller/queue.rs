@@ -253,7 +253,7 @@ impl Sender {
         let on = on || (self.view_only() && !requested);
         self.0.view_only.store(on, Ordering::Relaxed);
         if on {
-            m.retain(|i| i.meta.kind == Kind::Command);
+            m.retain(|i| matches!(i.meta.kind, Kind::Command | Kind::Annotation));
             *self.0.pads.lock().unwrap() = Pads::default();
         }
         on
@@ -367,12 +367,7 @@ impl Sender {
         if m.closed {
             return Err(Problem::SessionEnded);
         }
-        if self.view_only()
-            && matches!(
-                msg,
-                ControllerMsg::Input { .. } | ControllerMsg::Annotate { .. }
-            )
-        {
+        if self.view_only() && matches!(msg, ControllerMsg::Input { .. }) {
             return Ok(());
         }
         if let ControllerMsg::ViewOnly { on } = msg {
@@ -832,7 +827,11 @@ mod tests {
         tx.refresh_pads().unwrap();
         assert!(matches!(
             queued(&tx)[..],
-            [ControllerMsg::Audio { enabled: true }]
+            [
+                ControllerMsg::Annotate { .. },
+                ControllerMsg::Audio { enabled: true },
+                ControllerMsg::Annotate { .. }
+            ]
         ));
         tx.send(ControllerMsg::ViewOnly { on: false }).unwrap();
         assert!(tx.view_only());

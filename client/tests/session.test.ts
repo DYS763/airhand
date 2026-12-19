@@ -74,7 +74,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any, clipboa
   const calls: any[] = [];
   const timers: (() => void)[] = [];
   const storeState: any = { enhance: "off", ...decoderSupport(["h264"], []), softwareCursor: false, playRemoteSound: true };
-  const sandbox: any = { console, performance, clearTimeout, setTimeout, queueMicrotask, ConnectionAttempt, ApplicationWindow, oriented, extensionResolution,
+  const sandbox: any = { console, performance, clearTimeout, setTimeout, queueMicrotask, ConnectionAttempt, ApplicationWindow, SessionAnnotations, oriented, extensionResolution,
     t: (key: string) => key,
     watchLocalScreen(cb: typeof screenChanged) {
       screenChanged = cb;
@@ -122,8 +122,9 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any, clipboa
   const session = Object.create(sandbox.RemoteSession.prototype);
   Object.assign(session, {
     link: sandbox.api, server: "a:4433",
+    diagnosticEvents: [], hostInput: { mouse: true, keyboard: true }, localInput: { mouse: true, keyboard: true },
     attempt: new ConnectionAttempt(), disposed: false, sid: null, state: "connecting", mode: "desktop", settings: {},
-    annotating: false, annotationGeneration: 0,
+    annotating: false, annotationGeneration: 0, annotationOverlay: false, annotations: new SessionAnnotations(() => {}, () => {}),
     mainVideo: "active", videoMode: "active",
     sentView: null, viewAt: -Infinity, viewport: null, displays: [], currentDisplay: 0,
     shown: [0], maxStreams: 1, allDisplays: false, wantName: null, sentLayouts: [],
@@ -143,7 +144,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any, clipboa
   const create = (mode: string, target = { server: "a:4433", link: sandbox.api }, saved: any = { mouse: "game" }, extension?: any) => {
     sandbox.document = { createElement: () => Object.assign(new EventTarget(), fakeCanvas(), { appendChild() {}, focus() {} }) };
     sandbox.ViewScroll = class { detach() {} };
-    sandbox.AudioOutput = class { enable() {} disable() {} };
+    sandbox.AudioOutput = class { enable() {} disable() {} setVolume(v: number) { calls.push(["volume", v]); } };
     sandbox.MicCapture = class {};
     sandbox.CameraCapture = class {
       start(generation: number) { calls.push(["cameraStart", generation]); }
@@ -335,19 +336,20 @@ test("文字分块保留 emoji 的代理对，每块都能独立编码成 UTF-8"
 
 test("仅观看立即禁用远程操作，恢复控制要等被控端确认", () => {
   const { session, calls } = sessionHarness();
-  Object.assign(session, { sid: 7, state: "live", hostPlatform: "windows", input: { releaseAll() {} } });
-  session.onEvent({ type: "viewOnly", enabled: false });
-  assert.equal(session.viewOnlySupported, true);
+  Object.assign(session, { sid: 7, state: "live", hostPlatform: "windows", input: { releaseAll() {}, reset() {} } });
+  session.onEvent({ type: "viewOnly", on: false, locked: false });
+  assert.equal(session.viewOnlyLocked, false);
+  session.applyCursor = () => {};
   session.setViewOnly(true);
   assert.equal(session.viewOnly, true);
   assert.deepEqual(calls.at(-1), ["viewOnly", 7, true]);
-  session.onEvent({ type: "viewOnly", enabled: true });
+  session.onEvent({ type: "viewOnly", on: true });
   session.setViewOnly(false);
   assert.deepEqual(calls.at(-1), ["viewOnly", 7, false]);
   assert.equal(session.viewOnly, true);
-  session.onEvent({ type: "viewOnly", enabled: false });
+  session.onEvent({ type: "viewOnly", on: false, locked: false });
   assert.equal(session.viewOnly, false);
-  assert.deepEqual(calls.at(-1), ["clipboardSync", 7]);
+  assert.ok(calls.some(c => c[0] === "clipboardSync" && c[1] === 7));
 });
 
 test("音量只影响当前会话的本地播放，关闭再开启保留音量", () => {
@@ -379,11 +381,12 @@ test("切到仅观看保留声音，且仍可静音、重新开启和带声音�
     audio: { enable() {}, disable() {} },
   });
   delete session.syncAudio;
+  session.applyCursor = () => {};
   const audioCommands = () => calls.filter(c => c[0] === "audio");
 
-  session.onEvent({ type: "viewOnly", enabled: false });
+  session.onEvent({ type: "viewOnly", on: false, locked: false });
   session.setViewOnly(true);
-  session.onEvent({ type: "viewOnly", enabled: true });
+  session.onEvent({ type: "viewOnly", on: true });
   assert.equal(session.audioOn, true);
   assert.deepEqual(audioCommands(), []);
 
@@ -396,87 +399,56 @@ test("切到仅观看保留声音，且仍可静音、重新开启和带声音�
   assert.equal(opts.audio, true);
 });
 
-test("批注仅在被控端确认仅观看且批注可用时发送，并携带显示器实际位置", () => {
-  const { session, calls } = sessionHarness();
-  Object.assign(session, {
-    sid: 7, state: "live", hostPlatform: "windows", input: { releaseAll() {} },
-    displays: [{ index: 0, name: "left", x: -1920, y: -120, width: 1920, height: 1080 }],
-  });
-  const op = { kind: "text", display: "left", id: 1, at: [1000, 2000], text: "这里" };
-  const sent = () => calls.filter(c => c[0] === "annotation");
-
-  session.onEvent({ type: "viewOnly", enabled: false });
-  session.setViewOnly(true);
-  session.sendAnnotation(op);
-  session.onEvent({ type: "viewOnly", enabled: true });
-  assert.equal(session.annotationAvailable, null);
-  session.sendAnnotation(op);
-  assert.deepEqual(sent(), []);
-
-  session.onEvent({ type: "annotationReady", available: true });
-  session.sendAnnotation(op);
-  session.sendAnnotation({ ...op, display: "removed" });
-  session.onEvent({ type: "annotationReady", available: false });
-  assert.equal(session.annotationAvailable, false);
-  session.sendAnnotation(op);
-  assert.deepEqual(sent(), [["annotation", 7, op, [-1920, -120, 1920, 1080]]]);
-
-  session.onEvent({ type: "annotationReady", available: true });
-  assert.equal(session.canAnnotate, true);
-  session.setViewOnly(false);
-  session.onEvent({ type: "viewOnly", enabled: false });
-  session.onEvent({ type: "annotationReady", available: false });
-  session.setViewOnly(true);
-  session.onEvent({ type: "viewOnly", enabled: true });
-  assert.equal(session.annotationAvailable, null);
-  assert.equal(session.canAnnotate, false);
-});
-
-test("分别协商 GIF 和 WebP/APNG 动图，旧版只对不支持的格式回退静态预览", async () => {
-  const { session } = sessionHarness();
-  Object.assign(session, {
-    sid: 7, state: "live", hostPlatform: "windows",
-    displays: [{ index: 0, name: "main", x: 0, y: 0, width: 1920, height: 1080 }],
-  });
-  session.onEvent({ type: "viewOnly", enabled: true });
-  const sent: string[] = [];
-  session.annotations.addImage = async (_display: string, data: string) => { sent.push(data); return true; };
-  const file = new File(["GIF89a"], "test.gif", { type: "image/gif" });
-  const webp = new File(["RIFF"], "test.webp");
-  const apng = new File(["PNG"], "test.apng");
-  session.onEvent({ type: "annotationReady", available: true, gif: true, animatedImages: true });
-  assert.equal(await session.addOverlayImage(webp), true);
-  assert.equal(await session.addOverlayImage(apng), true);
-  session.onEvent({ type: "annotationReady", available: true, gif: true });
-  assert.equal(await session.addOverlayImage(file), true);
-  assert.equal(await session.addOverlayImage(webp), "preview");
-  assert.equal(await session.addOverlayImage(apng), "preview");
-  session.onEvent({ type: "annotationReady", available: true });
-  assert.equal(await session.addOverlayImage(file), "preview");
-  assert.deepEqual(sent, ["image/webp", "image/apng", "image/gif", "image/png", "image/png", "image/png"]);
-});
-
-test("诊断日志保留被控端批注失败与恢复的记录，排除会话凭据和内容", () => {
-  const { session } = sessionHarness();
-  Object.assign(session, {
-    sid: 7, state: "live", hostPlatform: "windows", hostVersion: "0.4.2-rc.6",
-    input: { releaseAll() {} }, code: "secret-code", pairing: "secret-pairing",
-    hostName: "secret-host", hostKey: "secret-key",
-  });
-  session.onEvent({ type: "viewOnly", enabled: true });
-  session.onEvent({ type: "annotationReady", available: false, detail: "OpenInputDesktop failed" });
-  assert.equal(session.annotationDetail, "OpenInputDesktop failed");
-  session.onEvent({ type: "annotationReady", available: true });
-  session.sendAnnotation({ type: "text", display: "left", id: 1, at: [0, 0], text: "secret-text" });
-  const log = session.diagnosticLog();
-  assert.doesNotMatch(log, /secret-/);
-  const entries = log.trim().split("\n").map((line: string) => JSON.parse(line));
-  assert.deepEqual(entries.filter(e => e.event === "annotationReady").map(e => [e.available, e.detail]), [
-    [false, "OpenInputDesktop failed"],
-    [true, null],
+test("仅观看批注必须得到能力确认，并使用当前布局代次", async () => {
+  const h = sessionHarness(async () => granted);
+  const s = h.create("viewOnly");
+  await s.start();
+  h.event({ ...windowsHello, displays: [{ index: 0, name: "main", x: 0, y: 0, width: 1920, height: 1080 }] });
+  s.setInteractive(true);
+  const op = { type: "text", display: "main", id: 1, at: [1000, 2000], text: "here" };
+  assert.equal(await s.sendOverlayAnnotation(op), false);
+  h.event({ type: "annotation", generation: 3, overlay: true });
+  s.setAnnotating(true);
+  assert.equal(s.annotationTool, "pen");
+  assert.equal(await s.sendOverlayAnnotation(op), true);
+  h.event({ type: "annotation", generation: 4, overlay: true });
+  assert.equal(s.annotationTool, "pen", "new layout remains usable");
+  h.event({ type: "annotation", generation: 0, overlay: false });
+  assert.equal(s.annotating, false);
+  assert.equal(await s.sendOverlayAnnotation(op), false);
+  assert.deepEqual(h.calls.filter(([cmd]) => cmd === "annotate"), [
+    ["annotate", 7, 3, { type: "overlay", op }],
   ]);
-  assert.equal(entries.at(-1).hostVersion, "0.4.2-rc.6");
-  assert.equal(entries.at(-1).annotationDetail, null);
+  s.dispose();
+});
+
+test("图片准备期间换屏或退出批注会丢弃迟到的图片", async () => {
+  const h = sessionHarness(async () => granted);
+  const s = h.create("viewOnly");
+  await s.start();
+  h.event({ ...windowsHello, displays: [{ index: 0, name: "main", x: 0, y: 0, width: 1920, height: 1080 }] });
+  h.event({ type: "annotation", generation: 3, overlay: true });
+  s.setInteractive(true);
+  s.setAnnotating(true);
+  let finish: (image: any) => void = () => {};
+  h.sandbox.prepareImage = () => new Promise(resolve => { finish = resolve; });
+  const sent: string[] = [];
+  s.annotations.addImage = async (_display: string, data: string) => { sent.push(data); return true; };
+  const file = new File(["GIF89a"], "test.gif", { type: "image/gif" });
+  for (const change of [() => h.event({ type: "annotation", generation: 4, overlay: true }), () => s.setAnnotating(false)]) {
+    const adding = s.addOverlayImage(file);
+    change();
+    finish({ data: "data:image/gif;base64,abc", width: 16, height: 16, format: "gif" });
+    assert.equal(await adding, false);
+  }
+  assert.deepEqual(sent, []);
+  s.setAnnotating(true);
+  h.sandbox.initialImageSize = () => [1000, 1000];
+  const adding = s.addOverlayImage(file);
+  finish({ data: "data:image/gif;base64,abc", width: 16, height: 16, format: "gif" });
+  assert.equal(await adding, true);
+  assert.equal(sent.length, 1);
+  s.dispose();
 });
 
 test("Closed before connect reply cannot resurrect SID, erase reason or remember a device", async () => {
@@ -1236,11 +1208,13 @@ test("标注必须等被控端允许，暂停输入，不跨显示器布局或�
   h.event({ type: "annotation", generation: 5 });
   s.setAnnotating(true);
   s.annotate(5, { type: "undo" });
-  assert.equal(s.annotating, false);
+  assert.equal(s.annotating, true);
   assert.equal(s.input.interactive, false);
   assert.deepEqual(h.calls.filter(([cmd]) => cmd === "annotate"), [
     ["annotate", 7, 3, { type: "undo" }],
     ["annotate", 7, 4, { type: "clear" }],
+    ["annotate", 7, 4, { type: "clear" }],
+    ["annotate", 7, 5, { type: "undo" }],
   ]);
   s.dispose();
 });
@@ -2572,4 +2546,34 @@ test("对方电脑被标记成 Windows To Go 的提示：不盖住别的提示�
   other.onEvent({ type: "notice", notice: { kind: "noDisplays" } });
   other.onEvent({ type: "notice", notice: { kind: "windowsToGo" } });
   assert.equal(other.notice?.kind, "noDisplays");
+});
+
+
+test("诊断导出仅记录允许的状态字段，历史最多保留 200 项", () => {
+  const { session: s } = sessionHarness();
+  s.onEvent({ type: "notice", notice: { kind: "captureFailed", detail: "SECRET-CLIPBOARD-PATH" } });
+  s.onEvent({ type: "annotation", generation: 8, overlay: true });
+  let log = s.diagnosticLog();
+  assert.ok(log.includes('"event":"annotation"'));
+  assert.ok(!log.includes("SECRET-CLIPBOARD-PATH"));
+  assert.ok(!log.includes("123456"));
+  for (let i = 0; i < 250; i++) s.recordDiagnostic("bounded", { index: i });
+  const events = s.diagnosticLog().trim().split("\n").map((line: string) => JSON.parse(line));
+  assert.equal(events.length, 201);
+  assert.equal(events[0].index, 50);
+  assert.equal(events.at(-1).event, "export");
+});
+
+test("独立键鼠授权与本机转发开关取交集，收权时释放输入", () => {
+  const { session: s } = sessionHarness();
+  let released = 0;
+  s.input = { releaseAll() { released++; } };
+  s.onEvent({ type: "inputPermissions", mouse: false, keyboard: true });
+  assert.equal(s.input.mouseEnabled, false);
+  assert.equal(s.input.keyboardEnabled, true);
+  s.setLocalInput("keyboard", false);
+  s.onEvent({ type: "inputPermissions", mouse: true, keyboard: true });
+  assert.equal(s.input.mouseEnabled, true);
+  assert.equal(s.input.keyboardEnabled, false);
+  assert.ok(released >= 3);
 });

@@ -108,6 +108,24 @@ export class VideoPlayer {
     if (this.last) this.render(this.last);
   }
 
+  /** Sample the presented frame without changing the rendering canvas. */
+  samplePixel(x: number, y: number): number | null {
+    const { canvas } = this.options;
+    if (!this.presented || !canvas.width || !canvas.height) return null;
+    const column = Math.max(0, Math.min(canvas.width - 1, Math.floor(x * canvas.width)));
+    const row = Math.max(0, Math.min(canvas.height - 1, Math.floor(y * canvas.height)));
+    try {
+      // 只读取一个临时画布，避免让正在绘制视频的画布改用 CPU 渲染。
+      const sample = new OffscreenCanvas(1, 1).getContext("2d");
+      if (!sample) return null;
+      sample.drawImage(canvas, column, row, 1, 1, 0, 0, 1, 1);
+      const [r, g, b] = sample.getImageData(0, 0, 1, 1).data;
+      return (r << 16) | (g << 8) | b;
+    } catch {
+      return null;
+    }
+  }
+
   /** 一个画面包：头 + 码流（见 media.ts） */
   push(h: VideoHeader, data: Uint8Array) {
     const hostUs = h.captureUs;

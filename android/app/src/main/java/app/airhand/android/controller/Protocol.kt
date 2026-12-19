@@ -202,12 +202,9 @@ object Commands {
     fun hostMute(sid: Int, on: Boolean): JSONObject = cmd("hostMute", sid).put("on", on)
     fun viewOnly(sid: Int, on: Boolean): JSONObject = cmd("viewOnly", sid).put("on", on)
 
-    internal fun annotation(sid: Int, op: AnnotationOp): JSONObject {
+    internal fun annotation(sid: Int, generation: Int, op: AnnotationOp): JSONObject {
         val json = JSONObject()
-        val bounds = op.display?.let {
-            json.put("display", it.name)
-            JSONArray().put(it.x).put(it.y).put(it.width).put(it.height)
-        }
+        op.display?.let { json.put("display", it.name) }
         when (op) {
             is AnnotationOp.Pen -> {
                 val points = JSONArray()
@@ -215,9 +212,10 @@ object Commands {
                 json.put("type", "pen").put("id", op.id).put("color", op.color).put("points", points)
             }
             is AnnotationOp.Undo -> json.put("type", "undo").put("id", op.id)
-            AnnotationOp.Clear -> json.put("type", "clear")
+            is AnnotationOp.Clear -> json.put("type", "clear").put("through", op.through)
         }
-        return cmd("annotation", sid).put("op", json).put("bounds", bounds ?: JSONObject.NULL)
+        return cmd("annotate", sid).put("generation", generation)
+            .put("action", JSONObject().put("type", "overlay").put("op", json))
     }
     /** 打开 / 关闭对方的防窥模式（对方说过它的状态之后才有用，见 [RemoteSession.setPrivacy]） */
     fun privacy(sid: Int, on: Boolean): JSONObject = cmd("privacy", sid).put("on", on)

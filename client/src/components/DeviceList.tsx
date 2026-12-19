@@ -226,7 +226,7 @@ function DeviceItem({ device, session, disabled, onOpen, onForget }: {
           {summary}
         </button>
       )}
-      {isComputer && (
+      {isComputer && !store.get().app?.temporary && (
         <button type="button" className="icon-btn" disabled={disabled} title={t("devices.terminal")}
           aria-label={`${t("connect.openTerminal")} · ${title}`} onClick={open("terminal")}>
           <IconTerminal size={17} />
@@ -243,7 +243,7 @@ function DeviceItem({ device, session, disabled, onOpen, onForget }: {
             <button type="button" disabled={disabled} onClick={open("viewOnly")} title={t("connect.viewOnlyTip")}>
               <IconEye size={17} />{t("connect.viewOnly")}
             </button>
-            {isComputer && (
+            {isComputer && !store.get().app?.temporary && (
               <button type="button" disabled={disabled} onClick={open("terminal")} title={t("devices.terminal")}>
                 <IconTerminal size={17} />{t("connect.openTerminal")}
               </button>
@@ -259,7 +259,7 @@ function DeviceItem({ device, session, disabled, onOpen, onForget }: {
               </button>
             )}
           </div>
-          {isComputer && (
+          {isComputer && !store.get().app?.temporary && (
             <div className="device-preferences">
               {windowsOrMac && (
                 <ToggleRow

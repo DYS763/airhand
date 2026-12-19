@@ -13,6 +13,7 @@ import { IconPopIn, IconWarn } from "./Icons";
 import { FullscreenControls, SessionToolbar } from "./SessionToolbar";
 import { SystemShortcuts } from "./SystemShortcuts";
 import { ApplicationStatus } from "./ApplicationPanel";
+import { AnnotationTools } from "./AnnotationTools";
 import { AnnotationPanel, AnnotationToggle } from "./Annotation";
 import { RouteIndicator } from "./Route";
 
@@ -92,7 +93,7 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
         </div>
       )}
       {live && s.application && (!seamless || !s.appReady || s.appState === "minimized") && <ApplicationStatus s={s} />}
-      {live && s.annotating && <AnnotationPanel s={s} screen={p.screen} />}
+      {live && s.annotating && (s.annotationOverlay ? <AnnotationTools session={s} /> : <AnnotationPanel s={s} screen={p.screen} />)}
       {live && !s.annotating && gamePaused && <div className="lock-hint">{t("session.clickToLock")}</div>}
     </>
   );

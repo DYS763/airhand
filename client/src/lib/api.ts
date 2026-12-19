@@ -159,6 +159,8 @@ export type RemoteNotice =
   | { kind: "windowsToGo" };
 
 export interface AppInfo {
+  /** 每次打开使用独立临时身份，禁用远程终端。 */
+  temporary?: boolean;
   version: string;
   /** 中转服务器地址 */
   server: string;
@@ -206,6 +208,7 @@ export interface HostController {
   application: boolean;
   extension?: boolean;
   viewOnly: boolean;
+  input?: { mouse: boolean; keyboard: boolean } | null;
 }
 
 export type PrivacyPolicy = "disabled" | "manual" | "automatic";
@@ -246,8 +249,11 @@ export interface HostState {
   autostart: { on: boolean; enabled: boolean; note: "notInstalled" | "needsApproval" | null } | null;
   lockOnEnd: boolean | null;
   remoteTerminal: boolean | null;
+  audioExclusions?: string[] | null;
+  audioExclusionsSupported?: boolean;
   /** 本机强制仅观看；旧版服务未提供此设置。 */
   viewOnly: boolean | null;
+  annotationsDisabled?: boolean | null;
   waylandMode?: "portal" | "remember" | "wlr" | null;
   terminals: LocalTerminal[];
   /** Windows 被控端是否接入虚拟 USB 键鼠。旧版服务没有此设置。 */
@@ -285,7 +291,10 @@ export type HostAction =
   | { cmd: "forgetPaired" }
   | { cmd: "setLockOnEnd"; on: boolean }
   | { cmd: "setRemoteTerminal"; on: boolean }
+  | { cmd: "setInput"; sessionId: number; setting: "mouse" | "keyboard"; on: boolean }
+  | { cmd: "setAnnotationsDisabled"; disabled: boolean }
   | { cmd: "setViewOnly"; on: boolean }
+  | { cmd: "changeAudioExclusions"; add: string[]; remove: string | null }
   | { cmd: "setWaylandMode"; mode: NonNullable<HostState["waylandMode"]> }
   | { cmd: "endTerminal"; number: number }
   | { cmd: "setUsbKeyboardMouse"; on: boolean }
@@ -578,6 +587,7 @@ export type SystemAction =
 export type CameraState = "unsupported" | "available" | "ready" | "streaming" | "busy" | "noDriver" | "noPermission" | "failed";
 /** 一笔是一条完整的折线。坐标相对单块显示器，两个轴分别为 0..65535。 */
 export type Annotation =
+  | { type: "overlay"; op: import("./annotations").Annotation }
   | { type: "stroke"; display: number; color: number; width: number; points: [number, number][] }
   | { type: "undo" | "clear" };
 
@@ -628,7 +638,8 @@ export type SessionEvent =
   | { type: "mic"; state: MicState; detail: string | null }
   | { type: "camera"; generation: number; state: CameraState }
   | { type: "hostMute"; on: boolean; failed: boolean }
-  | { type: "annotation"; generation: number }
+  | { type: "annotation"; generation: number; overlay?: boolean }
+  | { type: "inputPermissions"; mouse: boolean; keyboard: boolean }
   | { type: "viewOnly"; on: boolean; locked: boolean }
   | { type: "virtualDisplay"; status: VirtualDisplayStatus | null }
   /** 被控端的防窥模式：会话开始时一次，之后有变化再来；对方不支持（Linux、手机、版本旧）时没有。detail：没能打开的原因 */

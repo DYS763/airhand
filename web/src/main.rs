@@ -10,6 +10,7 @@
 //!   之后只认它（见 [`trust`]）
 //! * `AIRHAND_SERVER_TRUST`    没有设置 `AIRHAND_SERVER_FP` 时，记下的指纹存在这个文件里。默认放在 `AIRHAND_WEB_CERT`
 //!   所在的目录（`server-trust.txt`）；都没有设置时只记在内存里，重启后重新记
+//! * `AIRHAND_WEB_TEMPORARY`   设为 `1` 或 `true` 时，每条 WebSocket 独立使用临时身份，不读写共享身份文件，并禁用远程终端
 //! * `AIRHAND_WEB_IDENTITY`    网页控制台的端到端加密身份存在这个文件里（见 [`identity`]）。默认放在 `AIRHAND_WEB_CERT`
 //!   所在的目录（`controller-key.txt`）；都没有设置时只记在内存里，重启后配对过的电脑要重新配对
 //! * `AIRHAND_NAME`            被控端托盘里显示的控制端名称，默认 `Airhand Web`
@@ -113,10 +114,15 @@ async fn main() -> Result<()> {
         env("AIRHAND_WEB_CERT")
             .and_then(|c| Some(Path::new(&c).parent()?.join("controller-key.txt")))
     });
+    let temporary = match env("AIRHAND_WEB_TEMPORARY").as_deref() {
+        None | Some("0" | "false") => false,
+        Some("1" | "true") => true,
+        _ => bail!("AIRHAND_WEB_TEMPORARY must be 0, 1, false or true"),
+    };
     let app = Arc::new(http::App {
         link: Arc::new(link),
         auth: password.map(auth::Auth::new),
-        identity: identity::load(identity_file.as_deref()),
+        identity: (!temporary).then(|| identity::load(identity_file.as_deref())),
     });
     let router = http::router(app.clone(), &root);
     let listener = tokio::net::TcpListener::bind(listen)

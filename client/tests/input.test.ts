@@ -314,6 +314,7 @@ test("Caps Lock：状态跟着物理键走，首键、重连、失焦回来都�
   input.reset();
   fire("keyup", key("CapsLock", true)); // 前一个会话迟到的松开
   fire("keydown", key("KeyA", false));
+  await Promise.resolve(); // Let the first key reach the remote before testing focus loss.
   fire("blur", {});
   fire("keydown", key("KeyA", true));
   await Promise.resolve();
@@ -900,5 +901,29 @@ test("长按 Esc 也能放开自动锁定（被控端光标隐藏着），点一
 
   fire("pointerdown", click);
   assert.equal(input.locked, true);
+  input.dispose();
+});
+
+
+test("独立输入开关过滤直接注入和待发送事件，释放事件始终放行", async () => {
+  const { canvas } = fakeCanvas();
+  const sent: any[] = [];
+  const input = new RemoteInput(canvas, () => true, (events) => sent.push(...events));
+  input.interactive = true;
+  input.enqueue([{ type: "key", code: "KeyA", down: true }], true);
+  input.keyboardEnabled = false;
+  input.sendText("must not be sent");
+  input.enqueue([{ type: "key", code: "KeyB", down: true }, { type: "mouseDelta", dx: 1, dy: 2 }], true);
+  await Promise.resolve();
+  assert.ok(!sent.some((event) => event.type === "key" || event.type === "text"));
+  assert.ok(sent.some((event) => event.type === "mouseDelta"));
+  assert.ok(sent.some((event) => event.type === "releaseAll"));
+  sent.length = 0;
+  input.mouseEnabled = false;
+  input.keyboardEnabled = true;
+  input.enqueue([{ type: "mouseDelta", dx: 3, dy: 4 }, { type: "key", code: "KeyC", down: true }], true);
+  await Promise.resolve();
+  assert.ok(!sent.some((event) => event.type === "mouseDelta"));
+  assert.ok(sent.some((event) => event.type === "key"));
   input.dispose();
 });

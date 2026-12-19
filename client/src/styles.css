@@ -3352,3 +3352,168 @@ html.os-mac .stage .remote-canvas.metal-ready { opacity: 0; }
   }
   .floating-bar, .progress > div { transition: none; }
 }
+
+/* DYS annotation colors, text and image overlay. */
+.annotation-color-button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.annotation-swatch {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  border: 1px solid var(--text-2);
+  border-radius: 5px;
+}
+.annotation-colors {
+  width: 224px;
+  padding: 10px;
+  display: grid;
+  gap: 10px;
+}
+.annotation-presets {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+}
+.annotation-presets .annotation-swatch {
+  width: 100%;
+  height: 28px;
+  cursor: pointer;
+}
+.annotation-presets [aria-pressed="true"] {
+  outline: 2px solid var(--text);
+  outline-offset: 1px;
+}
+.annotation-colors :is(button, input):focus-visible,
+.annotation-color-button:focus-visible {
+  outline: 2px solid var(--brand-1);
+  outline-offset: 2px;
+}
+.annotation-custom-color {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 2px;
+}
+.annotation-custom-color input {
+  width: 40px;
+  height: 28px;
+  cursor: pointer;
+}
+.annotation-pick-button {
+  background: var(--well);
+}
+.annotation-pick-hint {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  width: max-content;
+  max-width: min(240px, 80vw);
+  padding: 6px 10px;
+  border: 1px solid var(--edge-2);
+  border-radius: 8px;
+  background: var(--pop);
+  font-size: 12px;
+  pointer-events: none;
+}
+.annotation-layer {
+  position: absolute;
+  pointer-events: none;
+  z-index: 1;
+}
+.annotation-layer > canvas {
+  position: relative;
+  z-index: 1;
+  pointer-events: none;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.annotation-layer > canvas:is([data-tool="pen"], [data-tool="pickColor"]) {
+  pointer-events: auto;
+  cursor: crosshair;
+}
+.annotation-layer > canvas[data-tool="text"] {
+  pointer-events: auto;
+  cursor: text;
+}
+.annotation-image-object {
+  display: block;
+  touch-action: none;
+  max-width: none;
+  user-select: none;
+  pointer-events: auto;
+  outline: 1px solid transparent;
+}
+.annotation-image-object.selected {
+  outline-color: rgb(255 255 255 / 0.8);
+}
+.annotation-image-object:not(.selected) .annotation-image-handle {
+  display: none;
+}
+.annotation-image-handle {
+  position: absolute;
+  translate: -50% -50%;
+  width: 10px;
+  height: 10px;
+  border: 1px solid #fff;
+  border-radius: 2px;
+  background: #367cff;
+  pointer-events: auto;
+}
+.annotation-image-handle.nw { left: 0; top: 0; cursor: nwse-resize; }
+.annotation-image-handle.n  { left: 50%; top: 0; cursor: ns-resize; }
+.annotation-image-handle.ne { left: 100%; top: 0; cursor: nesw-resize; }
+.annotation-image-handle.e  { left: 100%; top: 50%; cursor: ew-resize; }
+.annotation-image-handle.se { left: 100%; top: 100%; cursor: nwse-resize; }
+.annotation-image-handle.s  { left: 50%; top: 100%; cursor: ns-resize; }
+.annotation-image-handle.sw { left: 0; top: 100%; cursor: nesw-resize; }
+.annotation-image-handle.w  { left: 0; top: 50%; cursor: ew-resize; }
+.annotation-image-handle.rotate {
+  left: 50%;
+  top: -24px;
+  border-radius: 50%;
+  cursor: grab;
+}
+.annotation-image-handle.rotate::after {
+  content: "";
+  position: absolute;
+  top: 100%;
+  left: 50%;
+  height: 15px;
+  border-left: 1px solid white;
+  pointer-events: none;
+}
+.annotation-image-object img {
+  cursor: move;
+}
+.annotation-editor {
+  position: absolute;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 6px;
+  border: 1px solid #6b7280;
+  border-radius: 6px;
+  background: #151820;
+  color: #fff;
+  pointer-events: auto;
+}
+.annotation-editor input {
+  min-width: 0;
+  width: 14rem;
+  padding: 5px;
+  color: #fff;
+  background: #252a35;
+}
+.annotation-editor button {
+  padding: 4px 6px;
+  white-space: nowrap;
+}
+.dys-annotation-tools { flex-wrap: wrap; max-width: calc(100% - 24px); overflow: visible; }
+.dys-annotation-tools :is(.popover, .annotation-pick-hint) { top: auto; bottom: calc(100% + 8px); }
+.dys-annotation-tools .annotation-pick-hint { background: var(--surface); border-color: var(--border-2); }

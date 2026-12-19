@@ -72,7 +72,7 @@ use airhand_proto::media::VideoHeader;
 use std::collections::HashMap;
 
 /// 控制台发来的单条消息上限（剪贴板文本最多 1 MiB，JSON 转义后可能变大）
-pub const MAX_MESSAGE: usize = 4 << 20;
+pub const MAX_MESSAGE: usize = 16 << 20;
 /// 发往控制台的消息最多排这么多条、这么多字节。被控端的在途帧控制让画面不会积压，
 /// 排满了说明控制台那边已经停止接收（例如电脑睡眠了），直接断开
 const OUTBOX: usize = 1024;
@@ -701,6 +701,21 @@ impl std::io::Read for ConsoleReader {
     }
 }
 
+/// Temporary browser access cannot create or reconnect detached remote terminals.
+fn temporary_allowed(call: &Call) -> bool {
+    match call {
+        Call::Connect { opts, .. } => !opts.terminal,
+        Call::Session(
+            Command::TerminalOpen { .. }
+            | Command::TerminalInput { .. }
+            | Command::TerminalResize { .. }
+            | Command::TerminalAck { .. }
+            | Command::TerminalClose { .. },
+        ) => false,
+        _ => true,
+    }
+}
+
 impl Console {
     fn handle(&mut self, text: &str) {
         let req: Request = match serde_json::from_str(text) {
@@ -718,6 +733,12 @@ impl Console {
                 return;
             }
         };
+        if self.info.get("temporary").and_then(Value::as_bool) == Some(true)
+            && !temporary_allowed(&req.call)
+        {
+            self.out.reply(req.id, Err(Problem::TerminalUnavailable));
+            return;
+        }
         let result = match req.call {
             Call::AppInfo => Ok(self.info.clone()),
             Call::VideoLayout {
@@ -1278,6 +1299,46 @@ mod tests {
         fn poll_close(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), Infallible>> {
             Poll::Ready(Ok(()))
         }
+    }
+
+    #[tokio::test]
+    async fn temporary_console_rejects_terminal_connections_on_the_server() {
+        let (to_console, mut from_service) = mpsc::unbounded_channel();
+        let (to_service, from_console) = mpsc::unbounded_channel();
+        let pipe = Pipe {
+            rx: from_console,
+            tx: to_console,
+        };
+        let setup = Setup {
+            link: Arc::new(LinkConfig::new("127.0.0.1:9", "", "test", "test").unwrap()),
+            identity: Identity::generate(),
+            info: json!({ "temporary": true }),
+            report: None,
+            clipboard: None,
+            session: None,
+            video: None,
+        };
+        let served = tokio::spawn(serve(pipe, setup));
+        for command in [
+            json!({"id": 1, "cmd": "connect", "code": "123456", "ch": 1, "terminal": true}),
+            json!({"id": 2, "cmd": "terminalClose", "sid": 99, "term": 1}),
+        ] {
+            to_service
+                .send(WsMessage::Text(command.to_string()))
+                .unwrap();
+        }
+        let mut replies = 0;
+        while replies < 2 {
+            if let WsMessage::Text(text) = from_service.recv().await.unwrap() {
+                let message: Value = serde_json::from_str(&text).unwrap();
+                if message["type"] == "reply" {
+                    assert_eq!(message["err"]["kind"], "terminalUnavailable");
+                    replies += 1;
+                }
+            }
+        }
+        to_service.send(WsMessage::Close).unwrap();
+        served.await.unwrap().unwrap();
     }
 
     /// 一条连接从头到尾：先告诉控制台服务器的状态，命令按顺序回复，坏消息能认出 id 的也回复，关闭时 serve 返回

@@ -126,8 +126,10 @@ function ResolutionFields() {
 }
 
 export function ConnectCard() {
+  const temporary = useStore((s) => s.app?.temporary === true);
   const t = useT();
   const { code, preset, mode, pairing, busy, error, resolution } = useStore((s) => s.draft);
+  useEffect(() => { if (temporary && mode === "terminal") store.patchDraft({ mode: "desktop" }); }, [temporary, mode]);
   const terminal = mode === "terminal";
   const application = mode === "application";
   const homeFocus = useStore((s) => s.homeFocus);
@@ -219,6 +221,7 @@ export function ConnectCard() {
           <img src={crystal} alt="" draggable={false} />
         </div>
       </div>
+      {temporary && <p className="muted small" role="note">{t("connect.temporary")}</p>}
       <form className="connect-form" method="post" noValidate onSubmit={(e) => {
         e.preventDefault();
         connect();
@@ -244,9 +247,9 @@ export function ConnectCard() {
             </GlassSelect>
           </div>
         )}
-        <LiquidChoices className="modes" count={MODES.length} index={MODES.findIndex(([id]) => id === mode)} disabled={busy}>
+        <LiquidChoices className="modes" count={temporary ? MODES.length - 1 : MODES.length} index={MODES.findIndex(([id]) => id === mode)} disabled={busy}>
           <legend className="visually-hidden">{t("connect.mode")}</legend>
-          {MODES.map(([value, Icon]) => (
+          {MODES.filter(([mode]) => !temporary || mode !== "terminal").map(([value, Icon]) => (
             <label key={value} title={t(`connect.${value}`)}>
               <input type="radio" name="mode" value={value} checked={mode === value} aria-label={t(`connect.${value}`)}
                 onChange={() => store.patchDraft({ mode: value, resolutionError: false, ...(!pairingProblem && { error: null }) })} />

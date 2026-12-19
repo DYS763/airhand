@@ -4,6 +4,8 @@
 //! 首笔才开绘图线程。控制通道按顺序修改有界的历史，线程只取最新快照，慢的窗口
 //! 操作不阻塞会话。撤回控制权、换屏或会话被取消时丢掉发送端，线程销毁自己的窗口。
 
+#[cfg(any(windows, test))]
+use std::collections::BTreeSet;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
@@ -30,22 +32,46 @@ pub(super) struct Annotations {
     generation: u32,
     offered: bool,
     worker: Option<Worker>,
+    #[cfg(windows)]
+    overlay: Option<super::annotations::Annotations>,
+    #[cfg(windows)]
+    overlay_failed: bool,
+    #[cfg(windows)]
+    overlay_history: OverlayHistory,
+    enhanced: bool,
 }
 
 impl Annotations {
     /// 换屏，即使新显示器与旧显示器同号，也不能把路上的笔迹画过去。
     pub fn update(&mut self, allowed: bool, reset: bool) -> Option<HostMsg> {
         let allowed = allowed && self.worker.as_ref().is_none_or(|w| !w.thread.is_finished());
-        if self.offered == allowed && !(allowed && reset) {
+        #[cfg(windows)]
+        if allowed && self.overlay.as_mut().is_some_and(|w| w.status().is_err()) {
+            self.overlay_failed = true;
+        }
+        #[cfg(windows)]
+        let enhanced = !self.overlay_failed
+            && windows_version::OsVersion::current()
+                >= windows_version::OsVersion::new(10, 0, 0, 19041);
+        #[cfg(not(windows))]
+        let enhanced = false;
+        if self.offered == allowed && self.enhanced == enhanced && !(allowed && reset) {
             return None;
         }
         self.worker = None;
+        #[cfg(windows)]
+        {
+            self.overlay = None;
+            self.overlay_history = OverlayHistory::default();
+        }
         self.offered = allowed;
+        self.enhanced = enhanced;
         if allowed {
             self.generation = self.generation.wrapping_add(1).max(1);
         }
         Some(HostMsg::Annotation {
             generation: if allowed { self.generation } else { 0 },
+            overlay: allowed && enhanced,
         })
     }
 
@@ -59,7 +85,55 @@ impl Annotations {
         if !self.offered || generation != self.generation {
             return;
         }
+        if !action.valid() {
+            return;
+        }
         let stroke = match action {
+            Annotation::Overlay { op } => {
+                #[cfg(windows)]
+                {
+                    if !self.enhanced {
+                        return;
+                    }
+                    let display = if let Some(name) = op.display() {
+                        let Some(d) = displays.iter().find(|d| {
+                            d.name == name
+                                && d.width > 0
+                                && d.height > 0
+                                && view.iter().any(|v| v.display == d.index)
+                        }) else {
+                            return;
+                        };
+                        Some(d.clone())
+                    } else {
+                        None
+                    };
+                    if !self.overlay_history.accept(&op) {
+                        return;
+                    }
+                    if self.overlay.is_none() {
+                        match super::annotations::Annotations::start() {
+                            Ok(worker) => self.overlay = Some(worker),
+                            Err(e) => {
+                                warn!("can't start DYS annotation overlay: {e:#}");
+                                self.overlay_failed = true;
+                                return;
+                            }
+                        }
+                    }
+                    if let Some(worker) = &self.overlay
+                        && !worker.apply(display, op)
+                    {
+                        warn!(
+                            "DYS annotation queue stopped or filled, falling back to basic annotations"
+                        );
+                        self.overlay_failed = true;
+                    }
+                }
+                #[cfg(not(windows))]
+                let _ = op;
+                return;
+            }
             Annotation::Stroke {
                 display,
                 color,
@@ -110,6 +184,45 @@ impl Annotations {
             worker.history.lock().unwrap().strokes.clear();
             worker.wake();
         }
+    }
+}
+
+// Bound cancellation metadata while preventing late bulk images from resurrecting deleted marks.
+#[cfg(any(windows, test))]
+#[derive(Default)]
+struct OverlayHistory {
+    cleared: u32,
+    image_floor: u32,
+    undone: BTreeSet<u32>,
+}
+
+#[cfg(any(windows, test))]
+impl OverlayHistory {
+    fn accept(&mut self, op: &airhand_proto::session::OverlayAnnotation) -> bool {
+        use airhand_proto::session::OverlayAnnotation as Op;
+        let id = match op {
+            Op::Clear { through } => {
+                self.cleared = self.cleared.max(*through);
+                self.undone.retain(|id| *id > self.cleared);
+                return true;
+            }
+            Op::Pen { id, .. }
+            | Op::Text { id, .. }
+            | Op::Image { id, .. }
+            | Op::Undo { id, .. } => *id,
+        };
+        if id <= self.cleared {
+            return false;
+        }
+        if matches!(op, Op::Undo { .. }) {
+            self.undone.insert(id);
+            if self.undone.len() > 128 {
+                self.image_floor = self.image_floor.max(self.undone.pop_first().unwrap());
+            }
+            return true;
+        }
+        !self.undone.contains(&id)
+            && !(matches!(op, Op::Image { data: Some(_), .. }) && id <= self.image_floor)
     }
 }
 
@@ -225,6 +338,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn late_images_do_not_restore_undone_or_cleared_annotations() {
+        use airhand_proto::session::OverlayAnnotation as Op;
+        let image = |id| Op::Image {
+            display: "main".into(),
+            id,
+            data: Some("AAAA".into()),
+            at: [0, 0],
+            size: [1000, 1000],
+            rotation: 0,
+        };
+        let mut history = OverlayHistory::default();
+        assert!(history.accept(&Op::Undo {
+            display: "main".into(),
+            id: 1
+        }));
+        assert!(!history.accept(&image(1)));
+        assert!(history.accept(&image(2)));
+        assert!(history.accept(&Op::Clear { through: 3 }));
+        assert!(!history.accept(&image(2)));
+        assert!(history.accept(&image(4)));
+        for id in 5..200 {
+            history.accept(&Op::Undo {
+                display: "main".into(),
+                id,
+            });
+        }
+        assert!(history.undone.len() <= 128);
+        assert!(!history.accept(&image(5)));
+    }
+
+    #[test]
     fn reject_stale_layout_unseen_display_and_viewers() {
         let mut marks = Annotations::default();
         let displays = [super::super::session::fallback_display()];
@@ -237,20 +381,20 @@ mod tests {
         let view = [StreamView::display(0)];
         assert!(matches!(
             marks.update(true, false),
-            Some(HostMsg::Annotation { generation: 1 })
+            Some(HostMsg::Annotation { generation: 1, .. })
         ));
         marks.apply(1, stroke(), &displays, &[]);
         assert!(marks.worker.is_none());
         assert!(marks.update(true, false).is_none());
         assert!(matches!(
             marks.update(true, true),
-            Some(HostMsg::Annotation { generation: 2 })
+            Some(HostMsg::Annotation { generation: 2, .. })
         ));
         marks.apply(1, stroke(), &displays, &view);
         assert!(marks.worker.is_none());
         assert!(matches!(
             marks.update(false, false),
-            Some(HostMsg::Annotation { generation: 0 })
+            Some(HostMsg::Annotation { generation: 0, .. })
         ));
         marks.apply(2, stroke(), &displays, &view);
         assert!(marks.worker.is_none());

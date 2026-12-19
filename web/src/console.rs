@@ -62,10 +62,11 @@ async fn run(socket: WebSocket, app: Arc<App>, peer: SocketAddr) {
         .map(|m| m.map(from_axum));
     let setup = Setup {
         link: app.link.clone(),
-        identity: app.identity.clone(),
+        identity: connection_identity(app.identity.as_ref()),
         // 界面语言由浏览器自己决定
         info: json!({
             "version": env!("CARGO_PKG_VERSION"),
+            "temporary": app.identity.is_none(),
             "server": app.link.server,
             "pinned": app.link.pinned(),
             // 被控端看到的控制端名称
@@ -80,6 +81,15 @@ async fn run(socket: WebSocket, app: Arc<App>, peer: SocketAddr) {
         Ok(()) => info!(%peer, "console closed"),
         Err(e) => info!(%peer, "console closed: {e:#}"),
     }
+}
+
+/// Temporary identities live only in this console service and its active sessions.
+fn connection_identity(
+    saved: Option<&airhand_link::secure::Identity>,
+) -> airhand_link::secure::Identity {
+    saved
+        .cloned()
+        .unwrap_or_else(airhand_link::secure::Identity::generate)
 }
 
 fn from_axum(m: Message) -> WsMessage {
@@ -104,6 +114,15 @@ fn to_axum(m: WsMessage) -> Message {
 mod tests {
     use super::*;
     use axum::http::HeaderValue;
+
+    #[test]
+    fn temporary_connections_never_reuse_the_shared_identity() {
+        let a = connection_identity(None);
+        let b = connection_identity(None);
+        assert_ne!(a.public(), b.public());
+        let saved = airhand_link::secure::Identity::generate();
+        assert_eq!(connection_identity(Some(&saved)).public(), saved.public());
+    }
 
     #[test]
     fn origin_check() {
