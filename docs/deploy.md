@@ -27,7 +27,7 @@ Environment variables (see `docker-compose.yml`):
 | `AIRHAND_MAX_FILE_SIZE` | `50MiB` | Clipboard file transfer: the most one paste may send through the relay (`512KiB`, `2GiB` or a byte count; `0`: the relay carries no files; `unlimited`: no limit). Doesn't apply while the two ends have a direct path. The server only sees ciphertext and enforces it per stream: it's a resource limit, not a security boundary |
 | `RUST_LOG` | `info` | Log level |
 
-The image (`ghcr.io/sqlpxc/airhand-server`, see [Images and upgrades](#images-and-upgrades)) is based on distroless and is about 28 MB. It runs as root inside the container, so the bind-mounted `data/` is writable whoever owns it (Docker creates it as root if it doesn't exist). On a Linux host with rootful Docker, the files the server creates there belong to root: use `sudo` to read, back up or delete them.
+The image (`ghcr.io/dys763/airhand-server`, see [Images and upgrades](#images-and-upgrades)) is based on distroless and is about 28 MB. It runs as root inside the container, so the bind-mounted `data/` is writable whoever owns it (Docker creates it as root if it doesn't exist). On a Linux host with rootful Docker, the files the server creates there belong to root: use `sudo` to read, back up or delete them.
 
 **UDP buffers**: the server sets its socket's send and receive buffers to 8 MiB (the system default is only about 208 KB, which a burst of video at a few tens of Mbps fills up, dropping whole batches of packets: stutter and latency spikes). The Linux kernel silently caps anything above `net.core.rmem_max` / `wmem_max` (this can't be changed from inside the container; set it on the host), and the server logs a warning at startup when that happens:
 
@@ -74,7 +74,7 @@ Environment variables (see `web/docker-compose.yml` and `web/.env.example`):
 - The clipboard is the browser's: text copied on the remote computer is written to this computer's clipboard (while the page is in front); text copied here is sent when you come back to the page, which needs the browser's permission to read the clipboard (Chrome / Edge ask the first time). Firefox doesn't let pages read the clipboard on their own, so there it only syncs from the remote side
 - Outside fullscreen the browser keeps some shortcuts (Ctrl+W, Ctrl+T…) for itself; in fullscreen Chrome / Edge lock the keyboard, so the Win key, Alt+Tab and the like go to the remote computer
 - Behind a reverse proxy (for your own domain and certificate): proxy to the container's `http://…:8080`, forward WebSockets (`/ws`) and keep the `Host` header (or set `X-Forwarded-Host`), otherwise the WebSocket is rejected as cross-site. A sub-path works too
-- The image (`ghcr.io/sqlpxc/airhand-web`) is based on distroless, runs as root inside the container (like the relay's, so the bind-mounted `web/data/` is writable whoever owns it; with rootful Docker the files in it belong to root on the host), and is about 30 MB. It only needs outbound UDP (to the relay) and this one inbound TCP port
+- The image (`ghcr.io/dys763/airhand-web`) is based on distroless, runs as root inside the container (like the relay's, so the bind-mounted `web/data/` is writable whoever owns it; with rootful Docker the files in it belong to root on the host), and is about 30 MB. It only needs outbound UDP (to the relay) and this one inbound TCP port
 
 ## Images and upgrades
 
@@ -82,8 +82,8 @@ Every release also publishes the Docker images of the relay server and the web c
 
 | Image | For |
 |---|---|
-| `ghcr.io/sqlpxc/airhand-server` | Relay server (`docker-compose.yml`) |
-| `ghcr.io/sqlpxc/airhand-web` | Web console (`web/docker-compose.yml`) |
+| `ghcr.io/dys763/airhand-server` | Relay server (`docker-compose.yml`) |
+| `ghcr.io/dys763/airhand-web` | Web console (`web/docker-compose.yml`) |
 
 Every release is tagged with its version (`0.4.2`; pre-releases `0.4.2-rc.1`); stable releases also move the minor-version tag (such as `0.4`) and `latest`.
 
@@ -103,5 +103,5 @@ Both Compose files use `latest`, the newest stable release, by default. `docker 
 
   ```bash
   docker run -d --name airhand-server --restart unless-stopped \
-    -p 4433:4433/udp -v "$PWD/data:/data" ghcr.io/sqlpxc/airhand-server:latest
+    -p 4433:4433/udp -v "$PWD/data:/data" ghcr.io/dys763/airhand-server:latest
   ```

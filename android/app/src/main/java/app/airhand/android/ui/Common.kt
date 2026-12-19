@@ -119,7 +119,7 @@ fun Logo(size: Dp = 36.dp) {
             .background(Brand.gradient),
         contentAlignment = Alignment.Center,
     ) {
-        Image(painterResource(R.drawable.ic_launcher_foreground), null, Modifier.size(size * 1.5f))
+        Image(painterResource(R.drawable.ic_launcher_foreground), null, Modifier.size(size))
     }
 }
 
