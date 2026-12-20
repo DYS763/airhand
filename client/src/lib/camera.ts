@@ -1,6 +1,7 @@
 // 只有用户已主动打开转发、对方又正在读摄像头，才打开本机摄像头。网页版由浏览器处理授权。
 // 主线程只移交 VideoFrame；等到 Worker 处理完才取下一帧，既不排队也不读回像素。
 export type CameraError = "unsupported" | "denied" | "noDevice" | "failed";
+export type CameraDevice = { id: string; label: string };
 
 export class CameraCapture {
   private generation = 0;
@@ -19,7 +20,15 @@ export class CameraCapture {
     this.release = null;
   }
 
-  async start(request: number) {
+  static async devices(): Promise<CameraDevice[]> {
+    if (!navigator.mediaDevices?.enumerateDevices) return [];
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    return devices
+      .filter((device) => device.kind === "videoinput" && !/^Airhand (Screen|Camera)$/i.test(device.label))
+      .map((device, index) => ({ id: device.deviceId, label: device.label || `Camera ${index + 1}` }));
+  }
+
+  async start(request: number, deviceId?: string) {
     this.stop();
     const gen = this.generation;
     const fail = (error: CameraError) => {
@@ -35,7 +44,10 @@ export class CameraCapture {
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: false,
-        video: { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30, max: 30 } },
+        video: {
+          ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
+          width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30, max: 30 },
+        },
       });
       const tracks = stream.getTracks();
       if (gen !== this.generation) {

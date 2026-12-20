@@ -226,7 +226,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
 
   const st = s.stats;
   const live = s.state === "live";
-  const canSendCamera = !s.viewOnly && s.cameraState !== null && s.cameraState !== "unsupported";
+  const canSendCamera = s.cameraState !== null && s.cameraState !== "unsupported";
   const canOutputScreen = api.kind === "desktop" && OS !== "mac" && !s.application;
   const videoOn = s.cameraEnabled || s.screenEnabled;
   const videoProblem = s.cameraError || [s.cameraState, s.screenState].some(
@@ -1060,6 +1060,9 @@ function audioHint(s: RemoteSession): string {
 /** 麦克风打开了、但声音没发过去（本机采集不了，或者对方现在接不了） */
 function CameraSwitch({ s, output }: { s: RemoteSession; output: boolean }) {
   const id = useId();
+  useEffect(() => {
+    if (!output) void s.refreshCameraDevices();
+  }, [output, s]);
   const state = output ? s.screenState : s.cameraState;
   const on = output ? s.screenEnabled : s.cameraEnabled;
   const hint = () => {
@@ -1074,16 +1077,36 @@ function CameraSwitch({ s, output }: { s: RemoteSession; output: boolean }) {
       default: return t(on ? "camera.starting" : output ? "camera.screenHint" : "camera.hint");
     }
   };
+  const device = s.cameraDevices.find((item) => item.id === s.cameraDeviceId);
+  const enableCamera = () => {
+    if (output) return s.setScreenEnabled(!on);
+    if (on) return s.setCameraEnabled(false);
+    const label = device?.label || t("camera.local.defaultDevice");
+    const confirmed = window.confirm(t("camera.confirm", { device: label }));
+    if (confirmed) s.setCameraEnabled(true);
+  };
   return (
-    <label className="dd-item toggle" htmlFor={id}>
+    <div className="camera-switch">
+      {!output && s.cameraDevices.length > 0 && (
+        <label className="dd-item camera-device-choice">
+          <span>{t("camera.local.choose")}</span>
+          <select value={s.cameraDeviceId ?? s.cameraDevices[0].id}
+            disabled={on}
+            onChange={(e) => s.setCameraDevice(e.currentTarget.value)}>
+            {s.cameraDevices.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+          </select>
+        </label>
+      )}
+      <label className="dd-item toggle" htmlFor={id}>
       <span>
         <span id={`${id}-label`}>{t(output ? "camera.screen" : "camera.send")}</span>
         <span id={`${id}-hint`} className="muted small block" aria-live="polite">{hint()}</span>
       </span>
       <input id={id} type="checkbox" className="switch" checked={on}
         aria-labelledby={`${id}-label`} aria-describedby={`${id}-hint`}
-        onChange={(e) => output ? s.setScreenEnabled(e.target.checked) : s.setCameraEnabled(e.target.checked)} />
+        onChange={enableCamera} />
     </label>
+    </div>
   );
 }
 

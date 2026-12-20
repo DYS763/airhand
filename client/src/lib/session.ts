@@ -58,8 +58,8 @@ import * as media from "./media";
 import { AudioOutput } from "./audio";
 import { SessionAnnotations, type Annotation as OverlayAnnotation, type AnnotationTool } from "./annotations";
 import { prepareImage, initialImageSize } from "./annotation-image";
+import { CameraCapture, type CameraDevice, type CameraError } from "./camera";
 import { MicCapture, type MicError } from "./mic";
-import { CameraCapture, type CameraError } from "./camera";
 import { ConnectionAttempt } from "./connection-attempt";
 import { extensionResolution, oriented, type ExtensionChoice, type Orientation } from "./connection-form";
 import { watchLocalScreen } from "./local-screen";
@@ -245,6 +245,8 @@ export class RemoteSession implements GamepadTarget {
   /** 只属于本次连接；不写进设备偏好，不随重连恢复。 */
   cameraState: CameraState | null = null;
   cameraEnabled = false;
+  cameraDevices: CameraDevice[] = [];
+  cameraDeviceId: string | null = null;
   cameraError: CameraError | null = null;
   screenState: CameraState | null = null;
   screenEnabled = false;
@@ -991,7 +993,7 @@ export class RemoteSession implements GamepadTarget {
         if (!this.cameraEnabled || ev.generation !== this.cameraGeneration || !this.foreground || this.sid === null) return;
         if (this.cameraState === ev.state) return;
         this.cameraState = ev.state;
-        if (ev.state === "streaming") void this.camera.start(ev.generation);
+        if (ev.state === "streaming") void this.camera.start(ev.generation, this.cameraDeviceId ?? undefined);
         else if (ev.state === "ready") this.camera.stop();
         else this.setCameraEnabled(false);
         break;
@@ -1820,7 +1822,7 @@ export class RemoteSession implements GamepadTarget {
   setCameraEnabled(on: boolean) {
     if (on === this.cameraEnabled) return;
     if (on && (this.disposed || !this.foreground || this.state !== "live" || this.sid === null ||
-      this.mode !== "desktop" || !this.cameraState || this.cameraState === "unsupported")) return;
+      !["desktop", "viewOnly"].includes(this.mode) || !this.cameraState || this.cameraState === "unsupported")) return;
     this.cameraEnabled = on;
     if (on) {
       this.cameraGeneration = (this.cameraGeneration + 1) >>> 0 || 1;
@@ -1833,6 +1835,26 @@ export class RemoteSession implements GamepadTarget {
     if (this.sid !== null) {
       this.command({ cmd: "camera", sid: this.sid, generation: on ? this.cameraGeneration : 0 });
     }
+    this.emit();
+  }
+
+  async refreshCameraDevices() {
+    try {
+      this.cameraDevices = await CameraCapture.devices();
+      if (!this.cameraDeviceId && this.cameraDevices[0]) this.cameraDeviceId = this.cameraDevices[0].id;
+      if (this.cameraDeviceId && !this.cameraDevices.some((device) => device.id === this.cameraDeviceId)) {
+        this.cameraDeviceId = null;
+      }
+      this.emit();
+    } catch {
+      this.cameraDevices = [];
+      this.emit();
+    }
+  }
+
+  setCameraDevice(deviceId: string) {
+    if (this.cameraEnabled) return;
+    this.cameraDeviceId = deviceId || null;
     this.emit();
   }
 
