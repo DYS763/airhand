@@ -14,7 +14,7 @@ type Props = { s: RemoteSession; screen: HTMLElement };
 
 export function AnnotationToggle({ s, screen }: Props) {
   const t = useT();
-  if (!s.canAnnotate) return null;
+  if (!s.canAnnotate || s.stickerEditing) return null;
   return (
     <button type="button" className="tb-btn icon" aria-pressed={s.annotating}
       title={t("annotation.title")} aria-label={t("annotation.title")}

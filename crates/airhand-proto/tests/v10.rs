@@ -253,7 +253,38 @@ fn virtual_display_is_independent_of_stream_settings() {
 
 #[test]
 fn screen_annotations() {
-    golden(HostMsg::Annotation { generation: 7 }, "82181b8107");
+    golden(
+        HostMsg::Annotation {
+            generation: 7,
+            stickers: false,
+        },
+        "82181b8207f4",
+    );
+    let legacy = [0x82, 0x18, 0x1b, 0x81, 0x07];
+    let decoded: HostMsg = framing::decode_known(&legacy).unwrap();
+    assert!(matches!(
+        decoded,
+        HostMsg::Annotation {
+            generation: 7,
+            stickers: false
+        }
+    ));
+    #[derive(Decode)]
+    enum BeforeStickers {
+        #[n(27)]
+        Annotation {
+            #[n(0)]
+            generation: u32,
+        },
+    }
+    let with_capability = framing::to_vec(&HostMsg::Annotation {
+        generation: 8,
+        stickers: true,
+    });
+    assert!(matches!(
+        framing::decode_known::<BeforeStickers>(&with_capability).unwrap(),
+        BeforeStickers::Annotation { generation: 8 }
+    ));
     let annotate = |action| ControllerMsg::Annotate {
         generation: 7,
         action,
@@ -268,6 +299,57 @@ fn screen_annotations() {
             points: vec![(0, 0), (65535, 32768)],
         }),
         "82168207820084011a00ff304004828200008219ffff198000",
+    );
+    golden(
+        annotate(Annotation::Sticker {
+            op: StickerOperation::Image {
+                display: "DISPLAY1".into(),
+                id: 1,
+                data: Some("AQ==".into()),
+                at: [5000, 5000],
+                size: [2200, 2200],
+                rotation: 0,
+            },
+        }),
+        "8216820782038182008668444953504c415931016441513d3d821913881913888219089819089800",
+    );
+    let sticker_image = StickerOperation::Image {
+        display: "DISPLAY1".into(),
+        id: 1,
+        data: Some("A".repeat(MAX_ANNOTATION_BASE64)),
+        at: [0, ANNOTATION_SCALE],
+        size: [1, ANNOTATION_SCALE],
+        rotation: -18000,
+    };
+    assert!(sticker_image.valid());
+    let lane = |op| annotate(Annotation::Sticker { op }).lane();
+    assert_eq!(
+        lane(sticker_image.clone()),
+        airhand_proto::SessionLane::Bulk
+    );
+    let mut transform = sticker_image.clone();
+    if let StickerOperation::Image { data, .. } = &mut transform {
+        *data = None;
+    }
+    assert_eq!(lane(transform), airhand_proto::SessionLane::Control);
+    assert_eq!(
+        lane(StickerOperation::Clear { through: 1 }),
+        airhand_proto::SessionLane::Control
+    );
+    let mut too_large = sticker_image.clone();
+    if let StickerOperation::Image {
+        data: Some(data), ..
+    } = &mut too_large
+    {
+        data.push('A');
+    }
+    assert!(!too_large.valid());
+    assert!(
+        !StickerOperation::Undo {
+            display: String::new(),
+            id: 1
+        }
+        .valid()
     );
     let stroke = |width, n| Annotation::Stroke {
         display: 0,

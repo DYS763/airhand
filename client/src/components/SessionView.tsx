@@ -59,6 +59,7 @@ import { VirtualDisplayPanel } from "./VirtualDisplayPanel";
 import { ExtensionPositionPicker } from "./ExtensionPositionPicker";
 import { ApplicationPicker, ApplicationStatus, DetachedApplication } from "./ApplicationPanel";
 import { AnnotationPanel, AnnotationToggle } from "./Annotation";
+import { AnnotationStickerToggle, AnnotationTools } from "./AnnotationTools";
 
 /** 把会话的 canvas 挂到当前位置（同一时刻只会挂在一个地方） */
 export function CanvasHost({ s, interactive }: { s: RemoteSession; interactive: boolean }) {
@@ -486,6 +487,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
             {menu === "quality" && <QualityPanel s={s} onClose={closeMenu} />}
           </div>
           <AnnotationToggle s={s} screen={s.screen} />
+          <AnnotationStickerToggle session={s} />
 
           {s.mode === "desktop" && <div className="menu-anchor">
             <button className="tb-btn icon" aria-expanded={menu === "keys"} title={t("session.shortcuts")}
@@ -826,9 +828,15 @@ export function SessionView({ s }: { s: RemoteSession }) {
 
       <div
         className={`stage ${dropping ? "dropping" : ""}`}
-        // 拖到画面上的文件（文件夹也行）：放进对方的剪贴板，在对方那里粘贴（见 files.ts）。桌面版的窗口里拖放由 Tauri 接管
+        // 贴图模式只接收图片。普通模式仍把文件拖到远端剪贴板。
         onDragOver={(e) => {
-          if (api.kind !== "web" || !live || !e.dataTransfer.types.includes("Files")) return;
+          if (!live || !e.dataTransfer.types.includes("Files")) return;
+          if (s.stickerEditing) {
+            e.preventDefault();
+            e.dataTransfer.dropEffect = "copy";
+            return;
+          }
+          if (api.kind !== "web") return;
           e.preventDefault();
           if (!s.clipboardSync) {
             e.dataTransfer.dropEffect = "none";
@@ -841,7 +849,18 @@ export function SessionView({ s }: { s: RemoteSession }) {
           if (e.currentTarget === e.target) setDropping(false);
         }}
         onDrop={(e) => {
-          if (api.kind !== "web" || !live) return;
+          if (!live) return;
+          if (s.stickerEditing) {
+            e.preventDefault();
+            setDropping(false);
+            const file = Array.from(e.dataTransfer.files).find((item) =>
+              item.type.startsWith("image/") || /\.(apng|webp)$/i.test(item.name));
+            if (file) void s.addStickerImage(file).then((result) => {
+              setToast(t(result ? "annotation.imageAdded" : "annotation.imageFailed"));
+            });
+            return;
+          }
+          if (api.kind !== "web") return;
           e.preventDefault();
           setDropping(false);
           if (!s.clipboardSync) return;
@@ -858,7 +877,9 @@ export function SessionView({ s }: { s: RemoteSession }) {
             </>
           )
         )}
-        {live && s.annotating && <AnnotationPanel s={s} screen={s.screen} />}
+        {live && s.annotating && (s.stickerEditing
+          ? <AnnotationTools session={s} />
+          : <AnnotationPanel s={s} screen={s.screen} />)}
         {dropping && <div className="drop-hint">{t("session.dropFiles")}</div>}
 
         {!live && <SessionOverlay key={s.state} s={s} />}

@@ -21,6 +21,8 @@ mod native;
 #[cfg(target_os = "linux")]
 #[path = "x11.rs"]
 mod native;
+#[cfg(windows)]
+mod overlay;
 
 const MAX_STROKES: usize = 128;
 const MAX_POINTS: usize = 16384;
@@ -30,22 +32,42 @@ pub(super) struct Annotations {
     generation: u32,
     offered: bool,
     worker: Option<Worker>,
+    #[cfg(windows)]
+    overlay: Option<overlay::Annotations>,
+    #[cfg(windows)]
+    stickers_offered: bool,
 }
 
 impl Annotations {
     /// 换屏，即使新显示器与旧显示器同号，也不能把路上的笔迹画过去。
     pub fn update(&mut self, allowed: bool, reset: bool) -> Option<HostMsg> {
         let allowed = allowed && self.worker.as_ref().is_none_or(|w| !w.thread.is_finished());
-        if self.offered == allowed && !(allowed && reset) {
+        #[cfg(windows)]
+        let failed = self
+            .overlay
+            .as_mut()
+            .is_some_and(|overlay| overlay.status().is_err());
+        #[cfg(not(windows))]
+        let failed = false;
+        if self.offered == allowed && !(allowed && (reset || failed)) {
             return None;
         }
-        self.worker = None;
         self.offered = allowed;
+        self.worker = None;
+        #[cfg(windows)]
+        let stickers = {
+            self.overlay = None;
+            self.stickers_offered = allowed && !failed && crate::sysinfo::windows_build() >= 19041;
+            self.stickers_offered
+        };
+        #[cfg(not(windows))]
+        let stickers = false;
         if allowed {
             self.generation = self.generation.wrapping_add(1).max(1);
         }
         Some(HostMsg::Annotation {
             generation: if allowed { self.generation } else { 0 },
+            stickers,
         })
     }
 
@@ -57,6 +79,39 @@ impl Annotations {
         view: &[StreamView],
     ) {
         if !self.offered || generation != self.generation {
+            return;
+        }
+        #[cfg(windows)]
+        if let Annotation::Sticker { op } = action {
+            if !self.stickers_offered || !op.valid() {
+                return;
+            }
+            let display = op
+                .display()
+                .and_then(|name| displays.iter().find(|d| d.name == name))
+                .filter(|d| view.iter().any(|v| v.display == d.index))
+                .cloned();
+            if op.display().is_some() && display.is_none() {
+                return;
+            }
+            if self.overlay.is_none() {
+                if matches!(
+                    op,
+                    airhand_proto::session::StickerOperation::Clear { through: 0 }
+                ) {
+                    return;
+                }
+                match overlay::Annotations::start() {
+                    Ok(worker) => self.overlay = Some(worker),
+                    Err(e) => warn!("can't start the image overlay: {e:#}"),
+                }
+            }
+            if let Some(overlay) = &self.overlay
+                && !overlay.apply(display, op)
+            {
+                // A lost undo or clear would leave a stale overlay on the desktop.
+                self.overlay = None;
+            }
             return;
         }
         let stroke = match action {
@@ -87,6 +142,7 @@ impl Annotations {
                 self.clear();
                 return;
             }
+            Annotation::Sticker { .. } => return,
         };
         if self.worker.is_none() && stroke.is_some() {
             match Worker::start() {
@@ -237,20 +293,20 @@ mod tests {
         let view = [StreamView::display(0)];
         assert!(matches!(
             marks.update(true, false),
-            Some(HostMsg::Annotation { generation: 1 })
+            Some(HostMsg::Annotation { generation: 1, .. })
         ));
         marks.apply(1, stroke(), &displays, &[]);
         assert!(marks.worker.is_none());
         assert!(marks.update(true, false).is_none());
         assert!(matches!(
             marks.update(true, true),
-            Some(HostMsg::Annotation { generation: 2 })
+            Some(HostMsg::Annotation { generation: 2, .. })
         ));
         marks.apply(1, stroke(), &displays, &view);
         assert!(marks.worker.is_none());
         assert!(matches!(
             marks.update(false, false),
-            Some(HostMsg::Annotation { generation: 0 })
+            Some(HostMsg::Annotation { generation: 0, .. })
         ));
         marks.apply(2, stroke(), &displays, &view);
         assert!(marks.worker.is_none());

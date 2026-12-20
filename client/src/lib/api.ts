@@ -585,6 +585,11 @@ export type Annotation =
   | { type: "stroke"; display: number; color: number; width: number; points: [number, number][] }
   | { type: "undo" | "clear" };
 
+export type StickerOperation =
+  | { type: "image"; display: string; id: number; data?: string; at: [number, number]; size: [number, number]; rotation: number }
+  | { type: "undo"; display: string; id: number }
+  | { type: "clear"; through: number };
+
 export type SessionEvent =
   | {
       type: "hello";
@@ -632,7 +637,7 @@ export type SessionEvent =
   | { type: "mic"; state: MicState; detail: string | null }
   | { type: "camera"; generation: number; state: CameraState }
   | { type: "hostMute"; on: boolean; failed: boolean }
-  | { type: "annotation"; generation: number }
+  | { type: "annotation"; generation: number; stickers?: boolean }
   | { type: "viewOnly"; on: boolean; locked: boolean }
   | { type: "virtualDisplay"; status: VirtualDisplayStatus | null }
   /** 被控端的防窥模式：会话开始时一次，之后有变化再来；对方不支持（Linux、手机、版本旧）时没有。detail：没能打开的原因 */
@@ -712,7 +717,7 @@ export type Command =
   /** 开启 / 关闭被控端的声音 */
   | { cmd: "audio"; sid: number; enabled: boolean }
   | { cmd: "hostMute"; sid: number; on: boolean }
-  | { cmd: "annotate"; sid: number; generation: number; action: Annotation }
+  | { cmd: "annotate"; sid: number; generation: number; action: Annotation | { type: "sticker"; op: StickerOperation } }
   | { cmd: "viewOnly"; sid: number; on: boolean }
   | { cmd: "orientExtension"; sid: number; landscape: boolean }
   | { cmd: "positionExtension"; sid: number; position: ExtensionPosition }

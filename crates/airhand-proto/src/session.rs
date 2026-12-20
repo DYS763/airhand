@@ -361,6 +361,9 @@ pub enum HostMsg {
     Annotation {
         #[n(0)]
         generation: u32,
+        /// Windows hosts may support image stickers in addition to screen annotation.
+        #[cbor(n(1), default)]
+        stickers: bool,
     },
 }
 
@@ -1002,6 +1005,91 @@ pub enum Annotation {
     Undo,
     #[n(2)]
     Clear,
+    /// Add, transform, undo, or clear an image sticker.
+    #[n(3)]
+    Sticker {
+        #[n(0)]
+        op: StickerOperation,
+    },
+}
+
+pub const ANNOTATION_SCALE: u16 = 10_000;
+pub const MAX_ANNOTATIONS_PER_DISPLAY: usize = 64;
+/// Maximum sticker image size before Base64 encoding.
+pub const MAX_ANNOTATION_IMAGE_BYTES: usize = 1_450_000;
+pub const MAX_ANNOTATION_BASE64: usize = MAX_ANNOTATION_IMAGE_BYTES.div_ceil(3) * 4;
+
+#[derive(Encode, Decode, Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum StickerOperation {
+    #[n(0)]
+    Image {
+        #[n(0)]
+        display: String,
+        #[n(1)]
+        id: u32,
+        #[n(2)]
+        data: Option<String>,
+        #[n(3)]
+        at: [u16; 2],
+        #[n(4)]
+        size: [u16; 2],
+        #[n(5)]
+        rotation: i16,
+    },
+    #[n(1)]
+    Undo {
+        #[n(0)]
+        display: String,
+        #[n(1)]
+        id: u32,
+    },
+    #[n(2)]
+    Clear {
+        #[n(0)]
+        through: u32,
+    },
+}
+
+impl StickerOperation {
+    pub fn display(&self) -> Option<&str> {
+        match self {
+            Self::Image { display, .. } | Self::Undo { display, .. } => Some(display),
+            Self::Clear { .. } => None,
+        }
+    }
+
+    pub fn valid(&self) -> bool {
+        let valid_point = |p: &[u16; 2]| p.iter().all(|&value| value <= ANNOTATION_SCALE);
+        if self
+            .display()
+            .is_some_and(|name| name.is_empty() || name.len() > 128)
+        {
+            return false;
+        }
+        match self {
+            Self::Image {
+                id,
+                data,
+                at,
+                size,
+                rotation,
+                ..
+            } => {
+                *id != 0
+                    && data
+                        .as_ref()
+                        .is_none_or(|v| !v.is_empty() && v.len() <= MAX_ANNOTATION_BASE64)
+                    && valid_point(at)
+                    && size
+                        .iter()
+                        .all(|&value| value > 0 && value <= ANNOTATION_SCALE)
+                    && (-18000..=18000).contains(rotation)
+            }
+            Self::Undo { id, .. } => *id != 0,
+            Self::Clear { .. } => true,
+        }
+    }
 }
 
 impl Annotation {
@@ -1016,6 +1104,7 @@ impl Annotation {
                 *color <= 0xffffff && (1..=32).contains(width) && (2..=2048).contains(&points.len())
             }
             Self::Undo | Self::Clear => true,
+            Self::Sticker { op } => op.valid(),
         }
     }
 }
@@ -1153,7 +1242,14 @@ impl ControllerMsg {
         match self {
             Self::Files(Some(m)) => m.lane(),
             Self::Files(None) => SessionLane::Control,
-            Self::Clipboard { .. } => SessionLane::Bulk,
+            Self::Clipboard { .. }
+            | Self::Annotate {
+                action:
+                    Annotation::Sticker {
+                        op: StickerOperation::Image { data: Some(_), .. },
+                    },
+                ..
+            } => SessionLane::Bulk,
             Self::Input { .. }
             | Self::Settings(_)
             | Self::RequestKeyframe { .. }

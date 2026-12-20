@@ -710,11 +710,13 @@ async fn read_all(r: Readers) -> Result<()> {
             _ => None,
         }
     };
-    // 大块通道（剪贴板）：结束了不算会话结束，控制通道结束才是
+    // 大块通道（剪贴板和贴图）：结束了不算会话结束，控制通道结束才是
     let bulk = async {
         while let Some(m) = next_msg::<ControllerMsg>(&mut bulk, SessionLane::Bulk).await? {
             express.heard();
-            if files.as_ref().is_some_and(Files::paused) {
+            if matches!(m, ControllerMsg::Clipboard { .. } | ControllerMsg::Files(_))
+                && files.as_ref().is_some_and(Files::paused)
+            {
                 continue;
             }
             let r = match files_msg(&m) {

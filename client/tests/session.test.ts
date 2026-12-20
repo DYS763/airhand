@@ -13,6 +13,7 @@ import * as media from "../src/lib/media.ts";
 import { hitTest, layoutTiles, placeDisplays } from "../src/lib/screens.ts";
 import { RemoteInput } from "../src/lib/input.ts";
 import { LocalCursor } from "../src/lib/cursor.ts";
+import { SessionStickers } from "../src/lib/annotation-stickers.ts";
 import { sameDevice } from "../src/lib/devices.ts";
 
 /** 沙箱里建的对象原型不同，按 JSON 比较 */
@@ -60,6 +61,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any, clipboa
   const timers: (() => void)[] = [];
   const storeState: any = { enhance: "off", ...decoderSupport(["h264"], []), softwareCursor: false, playRemoteSound: true };
   const sandbox: any = { console, performance, clearTimeout, setTimeout, queueMicrotask, ConnectionAttempt, ApplicationWindow, oriented, extensionResolution,
+    SessionStickers,
     t: (key: string) => key,
     watchLocalScreen(cb: typeof screenChanged) {
       screenChanged = cb;
@@ -109,6 +111,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any, clipboa
     link: sandbox.api, server: "a:4433",
     attempt: new ConnectionAttempt(), disposed: false, sid: null, state: "connecting", mode: "desktop", settings: {},
     annotating: false, annotationGeneration: 0,
+    stickers: new SessionStickers((op) => session.sendStickerOperation(op)),
     mainVideo: "active", videoMode: "active",
     sentView: null, viewAt: -Infinity, viewport: null, displays: [], currentDisplay: 0,
     shown: [0], maxStreams: 1, allDisplays: false, wantName: null, sentLayouts: [],
@@ -118,7 +121,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any, clipboa
     popouts: new Map(), opening: new Map(),
     view: { setSync() {}, setAudio() {}, setLayout() {}, dispose() {}, addCanvas() {}, requestKeyframe() { calls.push(["keyframe"]); } },
     frames: [{ w: 16, h: 9 }],
-    input: { reset() {} },
+    input: { reset() {}, releaseAll() {}, releasePointerLock() {}, releaseKeys() {}, interactive: false },
     cursorSlots: new Map(), resume: null, hostKey: null, safety: null, pairing: null,
     onlineAt: -1, attemptAt: 0, retries: 0, dismissedTips: new Set(),
     emit() {}, syncAudio() {}, syncMic() {}, applySyncState() {}, onConnected() { calls.push("connected"); },
@@ -1082,6 +1085,45 @@ test("标注必须等被控端允许，暂停输入，不跨显示器布局或�
     ["annotate", 7, 4, { type: "clear" }],
   ]);
   s.dispose();
+});
+
+test("仅观看只开放贴图编辑，退出时清理贴图且屏蔽普通标注", async () => {
+  const h = sessionHarness(async () => granted);
+  const s = h.create("desktop");
+  await s.start();
+  h.event(windowsHello);
+  h.event({ type: "viewOnly", on: true, locked: true });
+  h.event({ type: "annotation", generation: 5, stickers: true });
+  assert.equal(s.canAnnotate, false);
+  assert.equal(s.canUseStickers, true);
+  s.setAnnotating(true);
+  assert.equal(s.annotating, false);
+  s.setStickerEditing(true);
+  assert.equal(s.annotating, true);
+  assert.equal(s.input.interactive, false);
+  assert.equal(await s.stickers.add("DISPLAY1", "data:image/png;base64,AQ==", [2200, 2200]), true);
+  s.annotate(5, { type: "clear" });
+  s.setStickerEditing(false);
+  await Promise.resolve();
+  assert.deepEqual(h.calls.filter(([cmd]) => cmd === "annotate").map(([, , generation, action]) => [generation, action.type]), [
+    [5, "sticker"], [5, "sticker"],
+  ]);
+  assert.equal(s.annotating, false);
+  assert.equal(s.input.interactive, false);
+  s.setStickerEditing(true);
+  await s.stickers.add("DISPLAY1", "data:image/png;base64,AQ==", [2200, 2200]);
+  assert.equal(s.stickers.forDisplay("DISPLAY1")[0].id, 2);
+  s.undoSticker();
+  assert.equal(s.stickers.forDisplay("DISPLAY1").length, 0);
+  s.dispose();
+});
+
+test("clearing stickers cancels an upload that is still in flight", async () => {
+  const stickers = new SessionStickers(async () => true);
+  const added = stickers.add("DISPLAY1", "data:image/png;base64,AQ==", [2200, 2200]);
+  stickers.clear();
+  assert.equal(await added, false);
+  assert.equal(stickers.forDisplay("DISPLAY1").length, 0);
 });
 
 test("标注按画面所在窗口和实际显示器命中，不把多屏间隙算在相邻屏幕上", () => {

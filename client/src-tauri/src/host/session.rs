@@ -837,11 +837,9 @@ impl Desktop {
         Ok(())
     }
 
-    /// 只有普通桌面允许标注。锁屏、防窥和仅观看期间不能把笔迹盖到本机屏幕上。
+    /// 只有普通桌面能接收屏幕标注。仅观看在 Windows 普通桌面只开放贴图。
     fn sync_annotations(&mut self, reset: bool) -> Result<()> {
-        let allowed = self.identity.is_none()
-            && !self.view_only
-            && self.injector.is_some()
+        let eligible = self.identity.is_none()
             && self.extension.is_none()
             && self.extended_view.before.is_none()
             && !self.view.is_empty()
@@ -851,6 +849,8 @@ impl Desktop {
                     PrivacyState::Starting | PrivacyState::On | PrivacyState::ScreenOnly
                 )
             });
+        let allowed = eligible
+            && ((!self.view_only && self.injector.is_some()) || (cfg!(windows) && self.view_only));
         #[cfg(windows)]
         let allowed = allowed && super::desktop::user_desktop();
         #[cfg(target_os = "macos")]
@@ -893,7 +893,7 @@ impl Desktop {
         if on {
             // 丢掉注入线程会取消未执行的操作，松开已按下的键。
             self.injector = None;
-            self.sync_annotations(false)?;
+            self.sync_annotations(true)?;
             self.clip = None;
             self.host_mute = None;
             self.mic.wanted = false;
@@ -922,6 +922,7 @@ impl Desktop {
                     self.sound = None;
                     next.confirmed(false, Some(self.controller));
                     self.sharing = Some(next);
+                    self.sync_annotations(true)?;
                     return self.offer_control().await;
                 }
                 if !on {
@@ -932,6 +933,7 @@ impl Desktop {
                     sharing.confirmed(on, Some(self.controller));
                 }
                 if !on {
+                    self.sync_annotations(true)?;
                     return self.offer_control().await;
                 }
                 return Ok(());
@@ -952,6 +954,9 @@ impl Desktop {
                 self.privacy_changes.mark_changed();
                 self.gamepads.confirmed();
             }
+        }
+        if !on {
+            self.sync_annotations(true)?;
         }
         self.sync_video().await;
         if !on {

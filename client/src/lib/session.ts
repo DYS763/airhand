@@ -78,6 +78,8 @@ import { hitTest, layoutTiles, placeDisplays, type Rect } from "./screens";
 import { Popout } from "./popout";
 import { ApplicationWindow } from "./application-window";
 import { ViewScroll } from "./scroll-style";
+import { prepareImage, initialImageSize } from "./annotation-image";
+import { SessionStickers, type StickerOperation } from "./annotation-stickers";
 
 /** waiting = 对方掉线了，等它重新上线（服务器会通知，见 hostOnline） */
 export type SessionState = "connecting" | "live" | "reconnecting" | "waiting" | "closed";
@@ -160,6 +162,10 @@ export class RemoteSession implements GamepadTarget {
   viewOnlyPending = false;
   /** 由被控端确认的本次桌面布局。换屏、失去控制权、重连后旧笔画作废。 */
   annotationGeneration = 0;
+  annotationStickers = false;
+  annotationSendFailed = false;
+  stickerEditing = false;
+  private readonly stickers = new SessionStickers((op) => this.sendStickerOperation(op));
   annotating = false;
   private resumeClipboard = false;
   get application() { return this.mode === "application"; }
@@ -560,6 +566,9 @@ export class RemoteSession implements GamepadTarget {
     this.viewOnlyLocked = null;
     this.viewOnlyPending = false;
     this.annotationGeneration = 0;
+    this.annotationStickers = false;
+    this.stickerEditing = false;
+    this.stickers.reset();
     this.annotating = false;
     this.stats = initialStats();
     if (this.application) this.clearApplication();
@@ -796,6 +805,9 @@ export class RemoteSession implements GamepadTarget {
     this.stopNative();
     this.annotating = false;
     this.annotationGeneration = 0;
+    this.annotationStickers = false;
+    this.stickerEditing = false;
+    this.stickers.reset();
     this.stopUsbVideo();
     this.syncVirtualDisplay(null);
     this.attempt.invalidate();
@@ -883,7 +895,17 @@ export class RemoteSession implements GamepadTarget {
         this.applyViewOnly(ev.on || this.viewOnlyLocked);
         break;
       case "annotation":
-        if (this.mode !== "desktop") return;
+        if (this.mode !== "desktop" && this.mode !== "viewOnly") return;
+        if (this.annotationGeneration !== ev.generation || this.annotationStickers !== (ev.stickers === true)) {
+          this.stickers.reset();
+          if (this.stickerEditing) {
+            this.stickerEditing = false;
+            this.annotating = false;
+            this.input.interactive = this.interactive && !this.viewOnly;
+            this.syncGamepads();
+          }
+        }
+        this.annotationStickers = ev.stickers === true;
         this.annotationGeneration = ev.generation;
         if (!ev.generation) this.setAnnotating(false);
         break;
@@ -999,6 +1021,9 @@ export class RemoteSession implements GamepadTarget {
         if (this.disposed) return;
         this.stopNative(false);
         this.annotationGeneration = 0;
+        this.annotationStickers = false;
+        this.stickerEditing = false;
+        this.stickers.reset();
         this.annotating = false;
         this.syncVirtualDisplay(null);
         this.attempt.invalidate();
@@ -1235,6 +1260,18 @@ export class RemoteSession implements GamepadTarget {
     if (!main && !this.popouts.size) return;
     this.applyCursor();
     this.updateView(now);
+    this.layoutAnnotations();
+  }
+
+  private layoutAnnotations() {
+    for (const [i, video] of this.canvases.entries()) {
+      const display = this.displays[this.shown[i]];
+      if (this.canUseStickers && this.stickerEditing && display) {
+        this.stickers.layout(video, display, true);
+      } else {
+        this.stickers.remove(video);
+      }
+    }
   }
 
   /** 只有 macOS 桌面版注入此能力。总览、弹窗、滚动画面和需要 Worker 处理的功能保留 Canvas。 */
@@ -2306,6 +2343,9 @@ export class RemoteSession implements GamepadTarget {
     this.mode = on ? "viewOnly" : "desktop";
     if (on) {
       this.annotationGeneration = 0;
+      this.annotationStickers = false;
+      this.stickerEditing = false;
+      this.stickers.reset();
       this.annotating = false;
       if (this.cameraEnabled) this.setCameraEnabled(false);
       this.cameraState = this.cameraError = null;
@@ -2441,9 +2481,23 @@ export class RemoteSession implements GamepadTarget {
       && this.annotationGeneration > 0 && !this.privacyWanted;
   }
 
+  get canUseStickers() {
+    return (this.mode === "desktop" || this.mode === "viewOnly") && this.state === "live"
+      && !this.disposed && this.sid !== null && this.annotationGeneration > 0
+      && this.annotationStickers && !this.privacyWanted;
+  }
+
   setAnnotating(on: boolean) {
-    if (on === this.annotating || (on && !this.canAnnotate)) return;
+    if (!on && this.stickerEditing) {
+      this.setStickerEditing(false);
+      return;
+    }
+    if ((on && this.stickerEditing) || on === this.annotating || (on && !this.canAnnotate)) return;
     if (!on) this.annotate(this.annotationGeneration, { type: "clear" });
+    this.setAnnotationInput(on);
+  }
+
+  private setAnnotationInput(on: boolean) {
     this.annotating = on;
     if (on) {
       // 包括单独打开的显示器。退出指针锁定，释放之前按着的键，不改变保存的鼠标模式。
@@ -2455,7 +2509,17 @@ export class RemoteSession implements GamepadTarget {
       this.input.interactive = this.interactive && !this.viewOnly;
     }
     this.syncGamepads();
+    this.layoutAnnotations();
     this.emit();
+  }
+
+  setStickerEditing(on: boolean) {
+    if (on === this.stickerEditing || (on && !this.canUseStickers)) return;
+    if (on && this.annotating) this.annotate(this.annotationGeneration, { type: "clear" });
+    if (!on) this.stickers.clear();
+    this.stickerEditing = on;
+    this.annotationSendFailed = false;
+    this.setAnnotationInput(on);
   }
 
   /** 不同于鼠标落在缝里时吸附最近的画面，标注必须在实际画面内起笔。 */
@@ -2474,6 +2538,49 @@ export class RemoteSession implements GamepadTarget {
   annotate(generation: number, action: Annotation) {
     if (!this.annotating || !this.canAnnotate || generation !== this.annotationGeneration || this.sid === null) return;
     this.command({ cmd: "annotate", sid: this.sid, generation, action });
+  }
+
+  undoSticker() {
+    if (this.stickerEditing) this.stickers.undo();
+  }
+
+  clearStickers() {
+    if (this.stickerEditing) this.stickers.clear();
+  }
+
+  private async sendStickerOperation(op: StickerOperation) {
+    const sid = this.sid;
+    const generation = this.annotationGeneration;
+    const clearing = op.type === "clear";
+    if (!this.canUseStickers || (!this.stickerEditing && !clearing) || sid === null) return false;
+    try {
+      await this.link.command({ cmd: "annotate", sid, generation, action: { type: "sticker", op } });
+      const current = this.sid === sid && this.annotationGeneration === generation && this.canUseStickers
+        && (this.stickerEditing || clearing);
+      if (current && this.annotationSendFailed) {
+        this.annotationSendFailed = false;
+        this.emit();
+      }
+      return current;
+    } catch {
+      if (this.sid !== sid || this.annotationGeneration !== generation || !this.stickerEditing) return false;
+      this.annotationSendFailed = true;
+      this.emit();
+      return false;
+    }
+  }
+
+  async addStickerImage(file: File) {
+    const sid = this.sid;
+    const generation = this.annotationGeneration;
+    const display = this.displays[this.shown[0]];
+    if (!this.canUseStickers || !this.stickerEditing || sid === null || !display) return false;
+    if (file.size > 32 * 1024 * 1024 || (!file.type.startsWith("image/") && !/\.(apng|webp)$/i.test(file.name))) return false;
+    const revision = this.stickers.revision;
+    const image = await prepareImage(file).catch(() => null);
+    if (!image || revision !== this.stickers.revision || this.sid !== sid || this.annotationGeneration !== generation || !this.stickerEditing || !this.canUseStickers) return false;
+    const size = initialImageSize(image.width, image.height, display);
+    return this.stickers.add(display.name, image.data, size);
   }
 
   /** 等 hello 和连接结果都到了再占用系统快捷键。主画面和独立窗口还要各自判断焦点。 */

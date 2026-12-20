@@ -45,13 +45,15 @@ enum Kind {
     Pad(u8, u16),
     /// 可靠的整笔标注，只有收回控制权时才丢弃。
     Annotation,
+    /// Viewer-safe sticker operations remain queued while view-only stays active.
+    Sticker,
     /// 不是输入的命令（切换显示器、请求关键帧、剪贴板……）：不会过时，不丢
     Command,
 }
 
 impl Kind {
     fn is_input(self) -> bool {
-        !matches!(self, Kind::Command | Kind::Annotation)
+        !matches!(self, Kind::Command | Kind::Annotation | Kind::Sticker)
     }
 }
 
@@ -253,7 +255,7 @@ impl Sender {
         let on = on || (self.view_only() && !requested);
         self.0.view_only.store(on, Ordering::Relaxed);
         if on {
-            m.retain(|i| i.meta.kind == Kind::Command);
+            m.retain(|i| matches!(i.meta.kind, Kind::Command | Kind::Sticker));
             *self.0.pads.lock().unwrap() = Pads::default();
         }
         on
@@ -367,12 +369,16 @@ impl Sender {
         if m.closed {
             return Err(Problem::SessionEnded);
         }
-        if self.view_only()
-            && matches!(
-                msg,
-                ControllerMsg::Input { .. } | ControllerMsg::Annotate { .. }
-            )
-        {
+        let blocked_while_viewing = match msg {
+            ControllerMsg::Input { .. } => true,
+            ControllerMsg::Annotate {
+                action: airhand_proto::session::Annotation::Sticker { .. },
+                ..
+            } => false,
+            ControllerMsg::Annotate { .. } => true,
+            _ => false,
+        };
+        if self.view_only() && blocked_while_viewing {
             return Ok(());
         }
         if let ControllerMsg::ViewOnly { on } = msg {
@@ -389,6 +395,10 @@ impl Sender {
                 [InputEvent::Gamepad { pad, buttons, .. }] => (Kind::Pad(pad, buttons), (0, 0), *t),
                 _ => (Kind::Input, (0, 0), *t),
             },
+            ControllerMsg::Annotate {
+                action: airhand_proto::session::Annotation::Sticker { .. },
+                ..
+            } => (Kind::Sticker, (0, 0), 0),
             ControllerMsg::Annotate { .. } => (Kind::Annotation, (0, 0), 0),
             _ => (Kind::Command, (0, 0), 0),
         };
@@ -816,23 +826,45 @@ mod tests {
     }
 
     #[test]
-    fn view_only_clears_pending_input_and_held_gamepads_but_keeps_media() {
+    fn view_only_clears_input_but_keeps_media_and_sticker_transforms() {
         let (tx, _rx) = channel();
         let mark = ControllerMsg::Annotate {
             generation: 1,
             action: airhand_proto::session::Annotation::Undo,
+        };
+        let sticker = ControllerMsg::Annotate {
+            generation: 1,
+            action: airhand_proto::session::Annotation::Sticker {
+                op: airhand_proto::session::StickerOperation::Image {
+                    display: "DISPLAY1".into(),
+                    id: 4,
+                    data: None,
+                    at: [5000, 5000],
+                    size: [2200, 2200],
+                    rotation: 0,
+                },
+            },
         };
         tx.send(input(vec![gamepad(0, 1, 0)])).unwrap();
         tx.send(mark.clone()).unwrap();
         tx.send(ControllerMsg::Audio { enabled: true }).unwrap();
         tx.set_view_only(true);
         tx.send(mark).unwrap();
+        tx.send(sticker.clone()).unwrap();
         tx.send(input(vec![gamepad(1, 2, 0)])).unwrap();
         assert!(tx.set_view_only(false), "unsolicited grant");
         tx.refresh_pads().unwrap();
+        let pending = queued(&tx);
+        assert_eq!(pending.len(), 2);
+        assert!(matches!(pending[0], ControllerMsg::Audio { enabled: true }));
         assert!(matches!(
-            queued(&tx)[..],
-            [ControllerMsg::Audio { enabled: true }]
+            &pending[1],
+            ControllerMsg::Annotate {
+                action: airhand_proto::session::Annotation::Sticker {
+                    op: airhand_proto::session::StickerOperation::Image { id: 4, .. }
+                },
+                ..
+            }
         ));
         tx.send(ControllerMsg::ViewOnly { on: false }).unwrap();
         assert!(tx.view_only());

@@ -192,12 +192,21 @@ pub enum Request {
 }
 
 impl Request {
-    /// 仅观看只放行音视频请求。新加的操作默认不允许。
+    /// 仅观看只放行音视频和贴图编辑。新加的操作默认不允许。
     fn allowed_for_viewer(&self) -> bool {
-        matches!(
-            self,
-            Self::Settings(_) | Self::Keyframe(_) | Self::View(_) | Self::Audio(_)
-        )
+        match self {
+            Self::Settings(_) | Self::Keyframe(_) | Self::View(_) | Self::Audio(_) => true,
+            Self::Annotate {
+                action: airhand_proto::session::Annotation::Sticker { op },
+                ..
+            } => matches!(
+                op,
+                airhand_proto::session::StickerOperation::Image { .. }
+                    | airhand_proto::session::StickerOperation::Undo { .. }
+                    | airhand_proto::session::StickerOperation::Clear { .. }
+            ),
+            _ => false,
+        }
     }
 }
 
@@ -972,6 +981,25 @@ mod tests {
                 generation: 1,
                 action: airhand_proto::session::Annotation::Clear,
             },
+            ControllerMsg::Annotate {
+                generation: 1,
+                action: airhand_proto::session::Annotation::Sticker {
+                    op: airhand_proto::session::StickerOperation::Image {
+                        display: "DISPLAY1".into(),
+                        id: 1,
+                        data: None,
+                        at: [5000, 5000],
+                        size: [2200, 2200],
+                        rotation: 0,
+                    },
+                },
+            },
+            ControllerMsg::Annotate {
+                generation: 1,
+                action: airhand_proto::session::Annotation::Sticker {
+                    op: airhand_proto::session::StickerOperation::Clear { through: 1 },
+                },
+            },
             ControllerMsg::Application {
                 id: Some(7),
                 size: None,
@@ -1001,6 +1029,25 @@ mod tests {
                     privacy: false,
                 }),
                 Call::Confirmed,
+                Call::Request(Request::Annotate {
+                    generation: 1,
+                    action: airhand_proto::session::Annotation::Sticker {
+                        op: airhand_proto::session::StickerOperation::Image {
+                            display: "DISPLAY1".into(),
+                            id: 1,
+                            data: None,
+                            at: [5000, 5000],
+                            size: [2200, 2200],
+                            rotation: 0,
+                        },
+                    },
+                }),
+                Call::Request(Request::Annotate {
+                    generation: 1,
+                    action: airhand_proto::session::Annotation::Sticker {
+                        op: airhand_proto::session::StickerOperation::Clear { through: 1 },
+                    },
+                }),
                 Call::Request(Request::View(vec![StreamView::display(1)])),
                 Call::Request(Request::Settings(fast().sanitized())),
                 Call::Request(Request::Audio(false)),
