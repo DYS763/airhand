@@ -984,7 +984,7 @@ export class RemoteSession implements GamepadTarget {
         this.syncMic();
         break;
       case "camera":
-        if (this.mode !== "desktop") return;
+        if (this.mode !== "desktop" && this.mode !== "viewOnly") return;
         if (ev.generation === 0) {
           if (!this.cameraEnabled && ev.state === "available") this.cameraState = ev.state;
           break;
@@ -2426,8 +2426,6 @@ export class RemoteSession implements GamepadTarget {
     this.mode = on ? "viewOnly" : "desktop";
     if (on) {
       this.setAnnotating(false);
-      if (this.cameraEnabled) this.setCameraEnabled(false);
-      this.cameraState = this.cameraError = null;
       for (const input of this.inputs) input.reset();
       this.cursorVisible = true;
       this.cursorInFrame = false;

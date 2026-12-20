@@ -919,7 +919,6 @@ pub(super) async fn run(
                     files_in.set_paused(on);
                     if on {
                         remote.lock().unwrap().take();
-                        camera.request(0);
                     }
                     let _ = out.event(SessionEvent::ViewOnly { on, locked });
                 }
@@ -1006,7 +1005,7 @@ pub(super) async fn run(
                 }
                 HostMsg::PathReport(report) => host_reports.report(report),
                 HostMsg::Camera { generation, state } => {
-                    if !control_tx.view_only() && state.is_known() {
+                    if state.is_known() {
                         camera.status(generation, state);
                         let _ = out.event(SessionEvent::Camera { generation, state });
                     }

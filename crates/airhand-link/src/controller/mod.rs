@@ -880,7 +880,6 @@ impl ControllerService {
                     s.tx.set_view_only(true);
                     s.files.set_paused(true);
                     s.mic.on.store(false, Ordering::Relaxed);
-                    s.camera.request(0);
                 }
                 return s.tx.send(ControllerMsg::ViewOnly { on });
             }
@@ -904,7 +903,7 @@ impl ControllerService {
             Command::Camera { sid, generation } => {
                 let sessions = self.inner.sessions.lock().unwrap();
                 let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
-                if s.tx.view_only() || s.terminal {
+                if s.terminal {
                     return Ok(());
                 }
                 s.camera.request(generation);
@@ -1122,9 +1121,7 @@ impl ControllerService {
 
     /// 不允许持有旧会话或旧开关代号的采集回调继续送图。
     pub fn camera(&self, sid: u32, generation: u32, jpeg: Bytes) {
-        if let Some(s) = self.inner.sessions.lock().unwrap().get(&sid)
-            && !s.tx.view_only()
-        {
+        if let Some(s) = self.inner.sessions.lock().unwrap().get(&sid) {
             s.camera.push(generation, jpeg);
         }
     }

@@ -1235,7 +1235,7 @@ test("标注按画面所在窗口和实际显示器命中，不把多屏间隙�
   assert.equal(s.annotationTarget(popup, 190, 55).display.index, 0);
 });
 
-test("仅观看：主画面、弹出窗口、快捷键、手柄、剪贴板都不能操作，重连仍只接收画面和声音", async () => {
+test("仅观看：不能操作主机，但可以发送本地摄像头，重连仍只接收画面和声音", async () => {
   const attempts: any[] = [];
   const h = sessionHarness(async (_code, _resume, opts, clipboard) => {
     attempts.push({ opts, clipboard });
@@ -1278,7 +1278,7 @@ test("仅观看：主画面、弹出窗口、快捷键、手柄、剪贴板都�
   h.event({ type: "mic", state: "ready" });
   h.event({ type: "camera", state: "available", generation: 0 });
   s.setCameraEnabled(true);
-  assert.equal(s.cameraEnabled, false);
+  assert.equal(s.cameraEnabled, true);
   h.event({ type: "clipboardFiles", clip: 1, items: [] });
   s.setMicEnabled(true);
   s.setPrivacy(true);
@@ -1301,7 +1301,7 @@ test("仅观看：主画面、弹出窗口、快捷键、手柄、剪贴板都�
     assert.equal(clipboard, false);
   }
   s.dispose();
-  assert.deepEqual(new Set(h.calls.map(([cmd]) => cmd)), new Set(["view", "audio", "settings", "disconnect"]));
+  assert.deepEqual(new Set(h.calls.map(([cmd]) => cmd)), new Set(["view", "audio", "settings", "camera", "cameraStop", "disconnect"]));
 });
 
 test("USB 视频：仅本机能启动摄像头；无读者不采集，旧代和切换连接后的请求无效", () => {

@@ -192,7 +192,7 @@ pub enum Request {
 }
 
 impl Request {
-    /// 仅观看只放行音视频请求。新加的操作默认不允许。
+    /// 仅观看只放行画面、声音和摄像头请求。新加的操作默认不允许。
     fn allowed_for_viewer(&self) -> bool {
         matches!(
             self,
@@ -200,6 +200,7 @@ impl Request {
                 | Self::Keyframe(_)
                 | Self::View(_)
                 | Self::Audio(_)
+                | Self::Camera(_)
                 | Self::Annotate { .. }
         )
     }
@@ -1065,6 +1066,7 @@ mod tests {
         })
         .await;
         h.send(ControllerMsg::Audio { enabled: true }).await;
+        h.send(ControllerMsg::Camera { generation: 1 }).await;
         assert!(matches!(
             h.received().await[..],
             [HostMsg::ViewOnly {
@@ -1076,7 +1078,8 @@ mod tests {
             h.log.take(),
             [
                 Call::Request(Request::ViewOnly(true)),
-                Call::Request(Request::Audio(true))
+                Call::Request(Request::Audio(true)),
+                Call::Request(Request::Camera(1))
             ]
         );
         h.policy.send_replace(false);
