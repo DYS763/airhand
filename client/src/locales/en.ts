@@ -224,7 +224,7 @@ const en: Record<MsgKey, Msg> = {
   "settings.userInstall": "Installed just for you: the lock screen, the sign-in screen and UAC prompts can't be controlled. To control them, run the installer again and install for all users.",
   "about.desktop": "Desktop v{version}",
   "about.web": "Web console v{version}",
-  "about.tagline": "High-performance, low-latency remote desktop",
+  "about.tagline": "An Airhand-based custom version for private use among friends.",
   "about.uninstall": "Uninstall Airhand…",
   "about.uninstallHint": "Removes Airhand and all its data from this Mac",
   "about.quit": "Quit Airhand",

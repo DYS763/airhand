@@ -869,7 +869,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
             e.preventDefault();
             setDropping(false);
             const file = e.dataTransfer.files[0];
-            if (file) void s.addOverlayImage(file).then(result => setToast(t(result === "preview" ? "session.animationPreview" : result ? "session.imageAdded" : "session.imageFailed")));
+            if (file) void s.addOverlayImage(file, { x: e.clientX, y: e.clientY }).then(result => setToast(t(result === "preview" ? "session.animationPreview" : result ? "session.imageAdded" : "session.imageFailed")));
             return;
           }
           if (api.kind !== "web") return;

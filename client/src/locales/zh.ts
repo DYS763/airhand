@@ -230,7 +230,7 @@ export default {
   "settings.userInstall": "仅为当前用户安装：不能控制锁屏、登录界面和 UAC 确认框。要控制它们，请重新运行安装程序，选择为所有用户安装。",
   "about.desktop": "桌面版 v{version}",
   "about.web": "网页控制台 v{version}",
-  "about.tagline": "高性能、低延迟的远程桌面",
+  "about.tagline": "基于airhand的朋友圈内部用改版。",
   "about.uninstall": "卸载 Airhand…",
   "about.uninstallHint": "删除 Airhand 和它在这台 Mac 上的所有数据",
   "about.quit": "退出 Airhand",

@@ -46,3 +46,42 @@ test("发送失败的图片不会加入本地历史", async () => {
   assert.equal(await marks.addImage("left", "data:image/png;base64,AAAA", [0, 0], [1000, 1000]), false);
   assert.equal(marks.forDisplay("left").length, 0);
 });
+
+
+test("画笔和文字只绘制颜色本身，不添加描边", () => {
+  const source = fs.readFileSync(new URL("../src/lib/annotations.ts", import.meta.url), "utf8")
+    .replace(/^import[\s\S]*?from "[^"]+";\r?\n/gm, "");
+  const sandbox: any = {};
+  vm.runInNewContext(stripTypeScriptTypes(source, { mode: "transform" }).replace(/\bexport\s+/g, "")
+    + "\nglobalThis.AnnotationLayer = AnnotationLayer;", sandbox);
+  const drawn: any[] = [];
+  const ctx: any = {
+    clearRect() {}, beginPath() {}, lineTo() {},
+    stroke() { drawn.push(["stroke", this.strokeStyle]); },
+    strokeText() { assert.fail("文字不应绘制描边"); },
+    fillText() { drawn.push(["text", this.fillStyle]); },
+  };
+  const layer = Object.create(sandbox.AnnotationLayer.prototype);
+  Object.assign(layer, {
+    box: { getBoundingClientRect: () => ({ width: 800, height: 600 }), querySelectorAll: () => [] },
+    canvas: { getContext: () => ctx }, win: { devicePixelRatio: 1 },
+    marks: { forDisplay: () => [
+      { id: 1, points: [[0, 0], [5000, 5000]], color: 0x123456 },
+      { id: 2, at: [1000, 1000], text: "hello", color: 0xabcdef },
+    ] },
+  });
+  layer.paint();
+  assert.deepEqual(drawn, [["text", "#abcdef"], ["stroke", "#123456"]]);
+});
+
+
+test("文字保留创建时的颜色，旧文字默认黄色", () => {
+  const sent: any[] = [];
+  const marks = harness(async op => { sent.push(op); return true; });
+  marks.apply({ type: "text", id: 1, display: "main", at: [1000, 2000], text: "colored", color: 0x123456 });
+  marks.color = 0xffffff;
+  marks.apply({ type: "text", id: 2, display: "main", at: [1000, 3000], text: "old" });
+  assert.equal(marks.forDisplay("main")[0].color, 0x123456);
+  assert.equal(marks.forDisplay("main")[1].color, 0xffdf40);
+  assert.equal(sent[0].color, 0x123456);
+});

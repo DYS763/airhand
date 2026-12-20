@@ -79,7 +79,7 @@ enum Shape {
         points: Vec<[u16; 2]>,
         color: u32,
     },
-    Text([u16; 2], String),
+    Text([u16; 2], String, u32),
     // 控制通道上的变换可能早于大块通道上的图片。先在有界的标记列表中保留最新位置。
     Image {
         data: Option<Sticker>,
@@ -126,9 +126,15 @@ impl Marks {
                     color: color.unwrap_or(DEFAULT_ANNOTATION_COLOR),
                 },
             },
-            Annotation::Text { id, at, text, .. } => Mark {
+            Annotation::Text {
                 id,
-                shape: Shape::Text(at, text),
+                at,
+                text,
+                color,
+                ..
+            } => Mark {
+                id,
+                shape: Shape::Text(at, text, color.unwrap_or(DEFAULT_ANNOTATION_COLOR)),
             },
             Annotation::Image {
                 id,

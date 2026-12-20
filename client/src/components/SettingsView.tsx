@@ -1197,7 +1197,7 @@ function UpdateButton({ u }: { u: UpdateStatus }) {
 
 // ───────────────────────── 关于 ─────────────────────────
 
-const PROJECT_URL = "https://github.com/sqlpxc/airhand";
+const PROJECT_URL = "https://github.com/DYS763/airhand";
 
 function AboutPage() {
   const t = useT();
@@ -1210,7 +1210,7 @@ function AboutPage() {
       <div className="about-head">
         <Logo size={52} />
         <div>
-          <div className="about-name">Airhand</div>
+          <div className="about-name">Airhand-DYS</div>
           <div className="row-desc">{t("about.tagline")}</div>
           <div className="row-desc">{t(web ? "about.web" : "about.desktop", { version: app?.version ?? "—" })}</div>
         </div>

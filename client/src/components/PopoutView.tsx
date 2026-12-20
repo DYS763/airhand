@@ -55,6 +55,26 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
   useEffect(() => p.setTitle(title), [p, title]);
   const fullscreen = p.fullscreen;
   const live = s.state === "live";
+  useEffect(() => {
+    const accepts = () => s.state === "live" && s.annotating && s.annotationOverlay;
+    const over = (event: DragEvent) => {
+      if (!accepts() || !event.dataTransfer?.types.includes("Files")) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "copy";
+    };
+    const drop = (event: DragEvent) => {
+      if (!accepts()) return;
+      event.preventDefault();
+      const file = event.dataTransfer?.files[0];
+      if (file) void s.addOverlayImage(file, { x: event.clientX, y: event.clientY, popout: p });
+    };
+    p.root.addEventListener("dragover", over);
+    p.root.addEventListener("drop", drop);
+    return () => {
+      p.root.removeEventListener("dragover", over);
+      p.root.removeEventListener("drop", drop);
+    };
+  }, [s, p]);
   const st = s.stats;
   const rtt = st.rttMs != null ? Math.round(st.rttMs) : null;
 

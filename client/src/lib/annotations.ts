@@ -10,11 +10,11 @@ const DEFAULT_COLOR = 0xffdf40;
 
 export type AnnotationTool = "pen" | "text" | "pickColor";
 export type Point = [x: number, y: number];
-type Mark = { id: number; points: Point[]; color: number } | { id: number; at: Point; text: string } | ImageMark;
+type Mark = { id: number; points: Point[]; color: number } | { id: number; at: Point; text: string; color?: number } | ImageMark;
 export type ImageMark = { id: number; at: Point; size: Point; rotation: number; data: string };
 export type Annotation =
   | { type: "pen"; display: string; id: number; points: Point[]; color?: number }
-  | { type: "text"; display: string; id: number; at: Point; text: string }
+  | { type: "text"; display: string; id: number; at: Point; text: string; color?: number }
   | { type: "image"; display: string; id: number; data?: string; at: Point; size: Point; rotation: number }
   | { type: "undo"; display: string; id: number }
   | { type: "clear"; through: number };
@@ -122,7 +122,7 @@ export class SessionAnnotations {
           if (op.type === "image" && !op.data) return;
           const mark = op.type === "pen"
             ? { id: op.id, points: [...op.points], color: op.color ?? DEFAULT_COLOR }
-            : op.type === "text" ? { id: op.id, at: op.at, text: op.text }
+            : op.type === "text" ? { id: op.id, at: op.at, text: op.text, color: op.color ?? DEFAULT_COLOR }
             : { id: op.id, at: op.at, size: op.size, rotation: op.rotation,
               data: op.data! };
           marks.push(mark);
@@ -326,7 +326,7 @@ class AnnotationLayer {
     form.onsubmit = (e) => {
       e.preventDefault();
       const text = input.value.trim();
-      if (text) this.marks.apply({ type: "text", display: this.display, id: this.marks.allocate(), at, text });
+      if (text) this.marks.apply({ type: "text", display: this.display, id: this.marks.allocate(), at, text, color: this.marks.color });
       this.closeEditor();
     };
     form.append(input, submit, cancel);
@@ -372,9 +372,6 @@ class AnnotationLayer {
         for (const [x, y] of points) ctx.lineTo(x * w / SCALE, y * h / SCALE);
         const [x, y] = points.at(-1)!;
         if (points.length === 1) ctx.lineTo(x * w / SCALE + 0.01, y * h / SCALE);
-        ctx.strokeStyle = "#151515";
-        ctx.lineWidth = Math.max(3, 8 * unit);
-        ctx.stroke();
         ctx.strokeStyle = annotationColorHex(mark.color);
         ctx.lineWidth = Math.max(2, 5 * unit);
         ctx.stroke();
@@ -383,10 +380,7 @@ class AnnotationLayer {
         const y = Math.min(mark.at[1] * h / SCALE, h - Math.max(12 * dpr, 32 * unit));
         ctx.textAlign = mark.at[0] > SCALE / 2 ? "right" : "left";
         const max = Math.max(1, ctx.textAlign === "right" ? x : w - x);
-        ctx.strokeStyle = "#151515";
-        ctx.lineWidth = Math.max(2, 4 * unit);
-        ctx.strokeText(mark.text, x, y, max);
-        ctx.fillStyle = "#ffdf40";
+        ctx.fillStyle = annotationColorHex(mark.color ?? DEFAULT_COLOR);
         ctx.fillText(mark.text, x, y, max);
       } else {
         // Images are rendered as DOM elements so they remain interactive while

@@ -47,7 +47,6 @@ use super::{Mark, Shape};
 
 const OPAQUE: u32 = 0xff00_0000;
 const TEXT_INK: u32 = OPAQUE | DEFAULT_ANNOTATION_COLOR;
-const OUTLINE: u32 = 0xff15_1515;
 // GDI COLORREF is BGR, while the bitmap is RGB. Magenta is the same in both.
 const COLOR_KEY: u32 = 0x00ff_00ff;
 const COLOR_KEY_CLASS: PCWSTR = w!("AirhandAnnotationColorKey");
@@ -763,7 +762,7 @@ impl Overlay {
                 let len = display.width as usize * display.height as usize;
                 let pixels =
                     unsafe { std::slice::from_raw_parts_mut(self.bitmap.bits.cast::<u32>(), len) };
-                // Keep the contrasting outline and map nearly transparent edges to the color key.
+                // Map nearly transparent edges to the color key.
                 for pixel in pixels {
                     if *pixel >> 24 < 128 {
                         *pixel = COLOR_KEY;
@@ -792,18 +791,14 @@ impl Overlay {
 
 struct Drawing {
     graphics: Graphics,
-    border: Pen,
     ink: Pen,
-    border_brush: Brush,
     ink_brush: Brush,
     text_brush: Brush,
     font: Font,
     format: Format,
     width: f32,
     height: f32,
-    font_size: f32,
     line_width: f32,
-    border_width: f32,
 }
 
 impl Drawing {
@@ -821,8 +816,8 @@ impl Drawing {
             }
         }
         for mark in marks {
-            if let Shape::Text(at, text) = &mark.shape {
-                self.text(*at, text)?;
+            if let Shape::Text(at, text, color) = &mark.shape {
+                self.text(*at, text, *color)?;
             }
         }
         for mark in marks {
@@ -838,7 +833,6 @@ impl Drawing {
         let height = height as f32;
         let unit = width.min(height) / 1000.0;
         let line_width = (5.0 * unit).max(2.0);
-        let border_width = (8.0 * unit).max(3.0);
         let font_size = (32.0 * unit).max(12.0);
         let pen = |color, size| unsafe {
             let pen = Pen::new(|ptr| GdipCreatePen1(color, size, UnitPixel, ptr))?;
@@ -859,9 +853,7 @@ impl Drawing {
             let family = FontFamily::new(|ptr| GdipGetGenericFontFamilySansSerif(ptr))?;
             Ok(Self {
                 graphics,
-                border: pen(OUTLINE, border_width)?,
                 ink: pen(TEXT_INK, line_width)?,
-                border_brush: Brush::new(|ptr| GdipCreateSolidFill(OUTLINE, ptr))?,
                 ink_brush: Brush::new(|ptr| GdipCreateSolidFill(TEXT_INK, ptr))?,
                 text_brush: Brush::new(|ptr| GdipCreateSolidFill(TEXT_INK, ptr))?,
                 font: Font::new(|ptr| {
@@ -876,9 +868,7 @@ impl Drawing {
                 })?,
                 width,
                 height,
-                font_size,
                 line_width,
-                border_width,
             })
         }
     }
@@ -895,10 +885,7 @@ impl Drawing {
         unsafe {
             if let [p] = points.as_slice() {
                 check(GdipSetSolidFillColor(self.ink_brush.0, OPAQUE | color))?;
-                for (brush, width) in [
-                    (&self.border_brush, self.border_width),
-                    (&self.ink_brush, self.line_width),
-                ] {
+                for (brush, width) in [(&self.ink_brush, self.line_width)] {
                     check(GdipFillEllipse(
                         self.graphics.0,
                         brush.0.cast(),
@@ -910,7 +897,7 @@ impl Drawing {
                 }
             } else {
                 check(GdipSetPenColor(self.ink.0, OPAQUE | color))?;
-                for pen in [&self.border, &self.ink] {
+                for pen in [&self.ink] {
                     check(GdipDrawLines(
                         self.graphics.0,
                         pen.0,
@@ -923,7 +910,7 @@ impl Drawing {
         Ok(())
     }
 
-    fn text(&self, at: [u16; 2], text: &str) -> Result<()> {
+    fn text(&self, at: [u16; 2], text: &str, color: u32) -> Result<()> {
         let utf16: Vec<_> = text.encode_utf16().collect();
         let point = self.point(at);
         let right = at[0] > ANNOTATION_SCALE / 2;
@@ -957,7 +944,6 @@ impl Drawing {
                 1.0,
                 MatrixOrderPrepend,
             ))?;
-            let inset = (self.font_size / 18.0).max(1.0);
             let x = if right {
                 point.X / scale - measured.Width
             } else {
@@ -980,9 +966,7 @@ impl Drawing {
                     brush.0.cast(),
                 ))
             };
-            for (dx, dy) in [(0.0, -inset), (-inset, 0.0), (inset, 0.0), (0.0, inset)] {
-                draw(dx, dy, &self.border_brush)?;
-            }
+            check(GdipSetSolidFillColor(self.text_brush.0, OPAQUE | color))?;
             draw(0.0, 0.0, &self.text_brush)?;
             check(GdipResetWorldTransform(graphics))?;
         }
@@ -1215,7 +1199,7 @@ mod tests {
                 },
                 Mark {
                     id: 2,
-                    shape: Shape::Text([1000, 6000], "批注 annotation".into()),
+                    shape: Shape::Text([1000, 6000], "批注 annotation".into(), 0xabcdef),
                 },
             ])
             .unwrap();
@@ -1223,7 +1207,7 @@ mod tests {
             unsafe { std::slice::from_raw_parts(overlay.bitmap.bits.cast::<u32>(), 320 * 180) };
         assert_eq!(pixels[0], 0);
         assert_eq!(pixels[54 * 320 + 160], OPAQUE | 0x123456);
-        assert!(pixels[108 * 320..].contains(&TEXT_INK));
+        assert!(pixels[108 * 320..].contains(&(OPAQUE | 0xabcdef)));
         // Present a fully transparent bitmap to validate Win32 without painting the desktop.
         overlay.paint(&display, &[]).unwrap();
     }

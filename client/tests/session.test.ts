@@ -2577,3 +2577,30 @@ test("独立键鼠授权与本机转发开关取交集，收权时释放输入",
   assert.equal(s.input.keyboardEnabled, false);
   assert.ok(released >= 3);
 });
+
+
+test("贴图以松手位置为中心，匹配显示器并保留解码前的坐标", async () => {
+  for (const popped of [false, true]) {
+    const { session: s, sandbox } = sessionHarness();
+    const popout = fakePopout(800, 600);
+    Object.assign(s, {
+      sid: 1, state: "live", annotating: true, annotationOverlay: true, annotationGeneration: 1,
+      displays: [{ name: "left", width: 800, height: 600 }, { name: "right", width: 800, height: 600 }],
+      shown: [0, 1], canvases: [fakeCanvas(), fakeCanvas()], canvasHome: [null, popped ? popout : null],
+    });
+    Object.assign(s.canvases[0].style, { left: "-800", top: "0", width: "800", height: "600" });
+    Object.assign(s.canvases[1].style, { left: "100", top: "50", width: "800", height: "600" });
+    let resolve: (value: any) => void = () => {};
+    sandbox.prepareImage = () => new Promise(done => { resolve = done; });
+    sandbox.initialImageSize = () => [2000, 2000];
+    const sent: any[] = [];
+    s.annotations.addImage = async (...args: any[]) => { sent.push(plain(args)); return true; };
+    const adding = s.addOverlayImage({ size: 1, type: "image/png", name: "a.png" },
+      { x: 700, y: 200, ...(popped ? { popout } : {}) });
+    // Moving or resizing the window during decoding must not move the chosen center.
+    s.canvases[1].style.left = "0";
+    resolve({ data: "image", width: 100, height: 100 });
+    assert.equal(await adding, true);
+    assert.deepEqual(sent, [["right", "image", [7500, 2500], [2000, 2000]]]);
+  }
+});

@@ -2048,6 +2048,9 @@ pub enum OverlayAnnotation {
         at: [u16; 2],
         #[n(3)]
         text: String,
+        #[n(4)]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        color: Option<u32>,
     },
     /// An image pasted on top of the remote desktop. `data` is present when
     /// the image is first created and omitted for transform-only updates.
@@ -2108,10 +2111,17 @@ impl OverlayAnnotation {
                     && points.iter().all(valid_point)
                     && color.is_none_or(|rgb| rgb <= 0xff_ffff)
             }
-            Self::Text { id, at, text, .. } => {
+            Self::Text {
+                id,
+                at,
+                text,
+                color,
+                ..
+            } => {
                 *id != 0
                     && valid_point(at)
                     && !text.trim().is_empty()
+                    && color.is_none_or(|rgb| rgb <= 0xff_ffff)
                     && text.encode_utf16().count() <= 200
                     && !text.chars().any(char::is_control)
             }

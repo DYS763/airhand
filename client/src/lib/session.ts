@@ -2598,17 +2598,20 @@ export class RemoteSession implements GamepadTarget {
     if (this.canAnnotate) this.annotations.clear();
   }
 
-  async addOverlayImage(file: File) {
+  async addOverlayImage(file: File, drop?: { x: number; y: number; popout?: Popout }) {
     const sid = this.sid, generation = this.annotationGeneration;
-    const display = this.displays[this.shown[0]];
+    const hit = drop ? (drop.popout ? this.locatePopout(drop.popout, drop.x, drop.y) : this.locate(drop.x, drop.y)) : null;
+    const stream = hit?.stream ?? this.mainStreams[0] ?? 0;
+    const display = this.displays[this.shown[stream]];
+    const at: [number, number] = hit ? [Math.round(hit.x * 10_000), Math.round(hit.y * 10_000)] : [5000, 5000];
     if (!this.annotationOverlay || !this.annotating || !this.canAnnotate || sid === null || !display || file.size > 32 * 1024 * 1024) return false;
     if (!file.type.startsWith("image/") && !/\.(apng|webp)$/i.test(file.name)) return false;
     const image = await prepareImage(file, true, true).catch(() => null);
     if (!image || this.sid !== sid || this.annotationGeneration !== generation || !this.annotating || !this.canAnnotate) return false;
-    const current = this.displays[this.shown[0]];
+    const current = this.displays[this.shown[stream]];
     if (current?.name !== display.name) return false;
     const size = initialImageSize(image.width, image.height, current);
-    const accepted = await this.annotations.addImage(display.name, image.data, [5000, 5000], size);
+    const accepted = await this.annotations.addImage(display.name, image.data, at, size);
     return accepted && image.format === "preview" ? "preview" : accepted;
   }
 
