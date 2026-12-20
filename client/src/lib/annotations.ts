@@ -362,7 +362,7 @@ class AnnotationLayer {
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
     ctx.font = `bold ${Math.max(12 * dpr, 32 * unit)}px sans-serif`;
-    ctx.textBaseline = "top";
+    ctx.textBaseline = "middle";
     const marks = this.marks.forDisplay(this.display);
     // Keep pen strokes above text without changing the undo order.
     for (const mark of [...marks].sort((a, b) => Number("points" in a) - Number("points" in b))) {
@@ -377,9 +377,9 @@ class AnnotationLayer {
         ctx.stroke();
       } else if ("text" in mark) {
         const x = mark.at[0] * w / SCALE;
-        const y = Math.min(mark.at[1] * h / SCALE, h - Math.max(12 * dpr, 32 * unit));
-        ctx.textAlign = mark.at[0] > SCALE / 2 ? "right" : "left";
-        const max = Math.max(1, ctx.textAlign === "right" ? x : w - x);
+        const y = mark.at[1] * h / SCALE;
+        ctx.textAlign = "center";
+        const max = Math.max(1, w);
         ctx.fillStyle = annotationColorHex(mark.color ?? DEFAULT_COLOR);
         ctx.fillText(mark.text, x, y, max);
       } else {

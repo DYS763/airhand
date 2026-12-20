@@ -59,7 +59,7 @@ test("画笔和文字只绘制颜色本身，不添加描边", () => {
     clearRect() {}, beginPath() {}, lineTo() {},
     stroke() { drawn.push(["stroke", this.strokeStyle]); },
     strokeText() { assert.fail("文字不应绘制描边"); },
-    fillText() { drawn.push(["text", this.fillStyle]); },
+    fillText(_text: string, x: number, y: number) { drawn.push(["text", this.fillStyle, x, y, this.textAlign, this.textBaseline]); },
   };
   const layer = Object.create(sandbox.AnnotationLayer.prototype);
   Object.assign(layer, {
@@ -71,7 +71,7 @@ test("画笔和文字只绘制颜色本身，不添加描边", () => {
     ] },
   });
   layer.paint();
-  assert.deepEqual(drawn, [["text", "#abcdef"], ["stroke", "#123456"]]);
+  assert.deepEqual(drawn, [["text", "#abcdef", 80, 60, "center", "middle"], ["stroke", "#123456"]]);
 });
 
 

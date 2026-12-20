@@ -913,8 +913,7 @@ impl Drawing {
     fn text(&self, at: [u16; 2], text: &str, color: u32) -> Result<()> {
         let utf16: Vec<_> = text.encode_utf16().collect();
         let point = self.point(at);
-        let right = at[0] > ANNOTATION_SCALE / 2;
-        let available = if right { point.X } else { self.width - point.X };
+        let available = self.width;
         let graphics = self.graphics.0;
         let format = self.format.0;
         let text = PCWSTR(utf16.as_ptr());
@@ -944,12 +943,8 @@ impl Drawing {
                 1.0,
                 MatrixOrderPrepend,
             ))?;
-            let x = if right {
-                point.X / scale - measured.Width
-            } else {
-                point.X / scale
-            };
-            let y = point.Y.min((self.height - measured.Height).max(0.0));
+            let x = point.X / scale - measured.Width / 2.0;
+            let y = point.Y - measured.Height / 2.0;
             let draw = |dx, dy, brush: &Brush| {
                 let rect = RectF {
                     X: x + dx,
