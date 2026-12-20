@@ -1392,8 +1392,8 @@ pub fn run() {
     let service_mode = winsvc::installed_here();
     #[cfg(windows)]
     let user_install = !service_mode && winsvc::user::installed_here();
-    #[cfg(all(windows, not(debug_assertions)))]
-    let portable_mode = !service_mode && !user_install && !winsvc::service_present();
+    #[cfg(windows)]
+    let portable_mode = !service_mode && !user_install && winsvc::portable_executable();
     #[cfg(all(windows, not(debug_assertions)))]
     if !service_mode && !user_install && !portable_mode {
         winsvc::show_not_installed();
@@ -1538,8 +1538,13 @@ pub fn run() {
             // 仅调试构建：只当控制端，方便开发时调试控制端：直接打开控制台，不启动本进程里的被控端。
             // 同一台机器上调试用的 headless_host 和它读的是同一个配置文件、取回的是同一个控制码，
             // 两个被控端一起登记会在服务器上互相顶替
-            let dev_controller =
-                cfg!(debug_assertions) && std::env::var_os("AIRHAND_DEV_CONTROLLER").is_some();
+            #[cfg(windows)]
+            let portable_controller = portable_mode && winsvc::service_present();
+            #[cfg(not(windows))]
+            let portable_controller = false;
+            let dev_controller = (cfg!(debug_assertions)
+                && std::env::var_os("AIRHAND_DEV_CONTROLLER").is_some())
+                || portable_controller;
             // 被控端一直运行，打开控制台也不停
             let hosting = if service_mode {
                 Some(start_service_link(&handle, &hub))

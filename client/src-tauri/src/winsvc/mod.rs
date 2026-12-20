@@ -358,6 +358,23 @@ pub fn service_present() -> bool {
     })
 }
 
+/// 发布的便携文件带有 `portable` 文件名。允许用户把它放在任意目录，
+/// 但不会把普通误拷贝的安装版 EXE 当成便携版运行。
+pub fn portable_executable() -> bool {
+    if std::env::args().skip(1).any(|arg| arg == "--portable") {
+        return true;
+    }
+    std::env::current_exe()
+        .ok()
+        .is_some_and(|path| portable_name(&path))
+}
+
+fn portable_name(path: &Path) -> bool {
+    path.file_stem()
+        .map(|name| name.to_string_lossy().to_ascii_lowercase())
+        .is_some_and(|name| name.contains("portable"))
+}
+
 /// 便携版启动前检查 Windows WebView2 Evergreen Runtime。
 /// Tauri 的界面和控制端完整功能仍然需要 WebView2，便携版不把它复制进单文件。
 pub fn webview2_installed() -> bool {
@@ -895,5 +912,15 @@ mod tests {
             super::command_exe(r"C:\Airhand\airhand.exe"),
             r"C:\Airhand\airhand.exe"
         );
+    }
+
+    #[test]
+    fn portable_name_is_explicit() {
+        assert!(super::portable_name(std::path::Path::new(
+            r"C:\Airhand_0.5.8_windows-x64-portable.exe",
+        )));
+        assert!(!super::portable_name(std::path::Path::new(
+            r"C:\Airhand_0.5.8_windows-x64-setup.exe",
+        )));
     }
 }
