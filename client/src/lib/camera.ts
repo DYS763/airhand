@@ -22,7 +22,20 @@ export class CameraCapture {
 
   static async devices(): Promise<CameraDevice[]> {
     if (!navigator.mediaDevices?.enumerateDevices) return [];
-    const devices = await navigator.mediaDevices.enumerateDevices();
+    let devices = await navigator.mediaDevices.enumerateDevices();
+    // Chromium/WebView hides labels and may expose only the default input until
+    // camera permission has been granted. Open a temporary stream to unlock the
+    // complete device list, then release it before the user chooses a device.
+    if (devices.some((device) => device.kind === "videoinput" && !device.label)
+      && navigator.mediaDevices.getUserMedia) {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: true });
+        for (const track of stream.getTracks()) track.stop();
+        devices = await navigator.mediaDevices.enumerateDevices();
+      } catch {
+        // The real capture attempt will show the more specific permission error.
+      }
+    }
     return devices
       .filter((device) => device.kind === "videoinput" && !/^Airhand (Screen|Camera)$/i.test(device.label))
       .map((device, index) => ({ id: device.deviceId, label: device.label || `Camera ${index + 1}` }));
