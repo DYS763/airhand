@@ -163,11 +163,14 @@ jobs:
         run: |
           npm ci --no-audit --no-fund
           npx tauri build
+          # 完整版便携单文件：前端资源嵌入 EXE，不安装服务或驱动。运行时会检查 WebView2。
+          npx tauri build --no-bundle --no-sign
 
       - name: Collect
         run: |
           mkdir -p dist
           cp client/src-tauri/target/release/bundle/nsis/*-setup.exe "dist/Airhand_${VERSION}_windows-x64-setup.exe"
+          cp client/src-tauri/target/release/airhand.exe "dist/Airhand_${VERSION}_windows-x64-portable.exe"
           ls -l dist
 
       - uses: actions/upload-artifact@v7
@@ -620,6 +623,7 @@ jobs:
           | Platform | File |
           |---|---|
           | Windows 10 / 11 (x64) | $(link "Airhand_${v}_windows-x64-setup.exe") |
+          | Windows 10 / 11 (x64), portable single file | $(link "Airhand_${v}_windows-x64-portable.exe") |
           | macOS 13+ (Apple silicon) | $(link "Airhand_${v}_macos-arm64.dmg") |
           | macOS 13+ (Intel) | $(link "Airhand_${v}_macos-x64.dmg") |
           | Linux x64 (Debian 12+ / Ubuntu 24.04+) | $(link "Airhand_${v}_linux-x64.deb") |

@@ -358,6 +358,29 @@ pub fn service_present() -> bool {
     })
 }
 
+/// 便携版启动前检查 Windows WebView2 Evergreen Runtime。
+/// Tauri 的界面和控制端完整功能仍然需要 WebView2，便携版不把它复制进单文件。
+pub fn webview2_installed() -> bool {
+    use winreg::RegKey;
+    use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ};
+
+    const CLIENTS: [&str; 2] = [
+        r"Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}",
+        r"Software\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}",
+    ];
+    [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE]
+        .into_iter()
+        .any(|root| {
+            let root = RegKey::predef(root);
+            CLIENTS.iter().any(|client| {
+                root.open_subkey_with_flags(client, KEY_READ)
+                    .ok()
+                    .and_then(|key| key.get_value::<String, _>("pv").ok())
+                    .is_some_and(|version| !version.trim().is_empty() && version != "0.0.0.0")
+            })
+        })
+}
+
 /// Airhand 服务属于这个 airhand.exe：服务运行的就是它，或者服务登记的程序已经不在了（残留的服务，顺手清掉）。
 /// `--stop`、`--uninstall` 只动这样的服务：仅为当前用户安装的那一份不会停掉、删掉为所有用户安装的服务
 fn service_is_mine() -> Result<bool> {
@@ -841,6 +864,18 @@ pub fn show_not_installed() {
     ));
     unsafe {
         MessageBoxW(None, &text, w!("Airhand"), MB_OK | MB_ICONINFORMATION);
+    }
+}
+
+/// 便携版缺少 WebView2 时给出可操作的提示，而不是让 Tauri 静默退出。
+pub fn show_portable_dependency_error() {
+    use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+    let text = HSTRING::from(tr!(
+        "便携版需要 Microsoft Edge WebView2 Runtime 才能显示控制界面。请先安装 WebView2 Runtime 后再运行 Airhand-DYS。下载地址：https://developer.microsoft.com/microsoft-edge/webview2/",
+        "The portable version needs Microsoft Edge WebView2 Runtime to display its control interface. Install WebView2 Runtime, then run Airhand-DYS again. Download: https://developer.microsoft.com/microsoft-edge/webview2/"
+    ));
+    unsafe {
+        MessageBoxW(None, &text, w!("Airhand-DYS"), MB_OK | MB_ICONERROR);
     }
 }
 

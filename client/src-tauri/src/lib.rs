@@ -1393,8 +1393,15 @@ pub fn run() {
     #[cfg(windows)]
     let user_install = !service_mode && winsvc::user::installed_here();
     #[cfg(all(windows, not(debug_assertions)))]
-    if !service_mode && !user_install {
+    let portable_mode = !service_mode && !user_install && !winsvc::service_present();
+    #[cfg(all(windows, not(debug_assertions)))]
+    if !service_mode && !user_install && !portable_mode {
         winsvc::show_not_installed();
+        return;
+    }
+    #[cfg(all(windows, not(debug_assertions)))]
+    if portable_mode && !winsvc::webview2_installed() {
+        winsvc::show_portable_dependency_error();
         return;
     }
     // 这台电脑（被别的用户）为所有用户安装了 Airhand：被控端在它的系统服务里运行，仅为当前用户安装的这一份让开
