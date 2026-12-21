@@ -835,7 +835,10 @@ impl Desktop {
     }
 
     fn offer_camera(&self) -> Result<()> {
-        if camera::SUPPORTED && self.extension.is_none() && self.injector.is_some() {
+        if camera::SUPPORTED
+            && self.extension.is_none()
+            && (self.view_only || self.injector.is_some())
+        {
             self.out.send(&HostMsg::Camera {
                 generation: 0,
                 state: CameraState::Available,
@@ -927,7 +930,6 @@ impl Desktop {
             self.clip = None;
             self.host_mute = None;
             self.mic.wanted = false;
-            self.camera = None;
             self.mic.lease = None;
             self.mic.sent = None;
             self.gamepads = Gamepads::new(self.controller, self.session_id, self.out.clone());
@@ -1109,6 +1111,7 @@ impl Platform for Desktop {
             self.subscribe_audio()?;
         }
         if self.view_only {
+            self.offer_camera()?;
             return Ok(());
         }
         self.offer_control().await
@@ -1201,8 +1204,7 @@ impl Platform for Desktop {
             Request::Input(_) if self.extension.is_some() && self.view.is_empty() => {}
             // 只有 ScreenCast 的会话只能看，手柄和麦克风也不能用来操作本机。
             Request::Input(_) | Request::Mic(_) if self.injector.is_none() => {}
-            Request::Camera(_) | Request::CameraFrame { .. }
-                if self.injector.is_none() || self.view_only || self.extension.is_some() => {}
+            Request::Camera(_) | Request::CameraFrame { .. } if self.extension.is_some() => {}
             Request::Camera(0) => self.camera = None,
             Request::Camera(generation) => {
                 if self.camera.is_none() {
